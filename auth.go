@@ -47,6 +47,12 @@ type authenticator interface {
 	rejected(ctx context.Context, req *http.Request) bool
 }
 
+var errSpace = errors.New("has a space, a line break or another character that cannot be sent")
+
+func hasSpace(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool { return r <= ' ' || r > '~' })
+}
+
 func newAuthenticator(c *Client, opts Options) (authenticator, error) {
 	hasKey := opts.APIPublicKey != "" || opts.APIPrivateKey != ""
 	hasToken := opts.Token != ""
@@ -60,8 +66,8 @@ func newAuthenticator(c *Client, opts Options) (authenticator, error) {
 	case hasKey:
 		return newKeyAuth(opts.APIPublicKey, opts.APIPrivateKey)
 	case hasToken:
-		if strings.ContainsFunc(opts.Token, func(r rune) bool { return r <= ' ' || r > '~' }) {
-			return nil, errors.New("Token has a space or another character that cannot be sent")
+		if hasSpace(opts.Token) {
+			return nil, fmt.Errorf("Token %w", errSpace)
 		}
 		return tokenAuth(opts.Token), nil
 	case hasLogin:
@@ -97,14 +103,15 @@ func newKeyAuth(public, private string) (*keyAuth, error) {
 	if !key.Public().(ed25519.PublicKey).Equal(ed25519.PublicKey(publicBytes)) {
 		return nil, errors.New("APIPublicKey and APIPrivateKey do not belong together")
 	}
-	return &keyAuth{publicKey: strings.TrimSpace(public), privateKey: key, now: time.Now}, nil
+	return &keyAuth{publicKey: public, privateKey: key, now: time.Now}, nil
 }
 
 func decodeKey(s string) ([]byte, error) {
-	s = strings.TrimSpace(s)
+	if hasSpace(s) {
+		return nil, errSpace
+	}
 	key, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(s, "="))
-	// The decoder skips line breaks, but the key must be sent without them.
-	if err != nil || len(key) != 32 || strings.ContainsAny(s, "\r\n") {
+	if err != nil || len(key) != 32 {
 		return nil, errors.New("is not a 32-byte key in URL-safe Base64")
 	}
 	return key, nil

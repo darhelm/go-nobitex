@@ -30,13 +30,12 @@ const rfcSecret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
 func TestCredentialOptions(t *testing.T) {
 	key := Options{APIPublicKey: docsPublicKey, APIPrivateKey: docsPrivateKey}
 	valid := map[string]Options{
-		"none":                 {},
-		"api key":              key,
-		"api key, end of line": {APIPublicKey: docsPublicKey + "\n", APIPrivateKey: " " + docsPrivateKey + "\r\n"},
-		"api key, no padding":  {APIPublicKey: docsPublicKey, APIPrivateKey: strings.TrimRight(docsPrivateKey, "=")},
-		"token":                {Token: "t"},
-		"login":                {Username: "u", Password: "p"},
-		"login with TOTP":      {Username: "u", Password: "p", TOTPSecret: rfcSecret},
+		"none":                {},
+		"api key":             key,
+		"api key, no padding": {APIPublicKey: docsPublicKey, APIPrivateKey: strings.TrimRight(docsPrivateKey, "=")},
+		"token":               {Token: "t"},
+		"login":               {Username: "u", Password: "p"},
+		"login with TOTP":     {Username: "u", Password: "p", TOTPSecret: rfcSecret},
 	}
 	for name, opts := range valid {
 		if _, err := NewClient(opts); err != nil {
@@ -148,7 +147,7 @@ func TestSignatureKnownValue(t *testing.T) {
 func TestEveryAttemptIsSignedAgain(t *testing.T) {
 	srv := replies(t, 503, "")
 	c := newTestClient(t, Options{BaseURL: srv.URL, APIPublicKey: docsPublicKey, APIPrivateKey: docsPrivateKey})
-	auth := c.auth.(*keyAuth)
+	auth := c.auth().(*keyAuth)
 	clock := time.Unix(1797896509, 0)
 	auth.now = func() time.Time { clock = clock.Add(time.Second); return clock }
 	r := readRequest
@@ -293,7 +292,7 @@ func TestLoginRequest(t *testing.T) {
 func TestExpiredTokenRenewed(t *testing.T) {
 	srv, logins := loginServer(t, nil)
 	c := newTestClient(t, Options{BaseURL: srv.URL, Username: "u", Password: "p"})
-	auth := c.auth.(*loginAuth)
+	auth := c.auth().(*loginAuth)
 	clock := time.Now()
 	auth.now = func() time.Time { return clock }
 	for _, step := range []struct {
@@ -324,7 +323,7 @@ func TestRejectedTokenIsRenewed(t *testing.T) {
 		srv, logins := loginServer(t, rejectFirst)
 		c := newTestClient(t, Options{BaseURL: srv.URL, Username: "u", Password: "p"})
 		clock := time.Now()
-		auth := c.auth.(*loginAuth)
+		auth := c.auth().(*loginAuth)
 		auth.now = func() time.Time { return clock }
 		if _, err := auth.current(t.Context()); err != nil {
 			t.Fatal(err)
@@ -378,7 +377,7 @@ func TestFailedLoginIsNotRepeatedAtOnce(t *testing.T) {
 		return true
 	})
 	c := newTestClient(t, Options{BaseURL: srv.URL, Username: "u", Password: "p"})
-	auth := c.auth.(*loginAuth)
+	auth := c.auth().(*loginAuth)
 	clock := time.Now()
 	auth.now = func() time.Time { return clock }
 	for range 3 {
@@ -393,6 +392,22 @@ func TestFailedLoginIsNotRepeatedAtOnce(t *testing.T) {
 	clock = clock.Add(loginCooldown + time.Second)
 	if _, err := c.do(t.Context(), readPrivate()); err == nil || logins() != 2 {
 		t.Errorf("after the pause: %v, %d logins", err, logins())
+	}
+}
+
+func TestCredentialsWithALineBreakAreRejected(t *testing.T) {
+	for _, end := range []string{"\r", "\n", "\r\n", " ", "\t"} {
+		for name, opts := range map[string]Options{
+			"APIPublicKey":  {APIPublicKey: docsPublicKey + end, APIPrivateKey: docsPrivateKey},
+			"APIPrivateKey": {APIPublicKey: docsPublicKey, APIPrivateKey: docsPrivateKey + end},
+			"Token":         {Token: "s3cret" + end},
+		} {
+			_, err := NewClient(opts)
+			if err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "space") || errors.Is(err, ErrOutcomeUnknown) ||
+				strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), docsPublicKey) || strings.Contains(err.Error(), docsPrivateKey) {
+				t.Errorf("%s with %q: err = %v", name, end, err)
+			}
+		}
 	}
 }
 
@@ -436,7 +451,7 @@ func TestLoginAfterACallerGaveUp(t *testing.T) {
 		_, _ = io.WriteString(w, `{"status":"success","key":"k","expiresIn":14400}`)
 	})
 	c := newTestClient(t, Options{BaseURL: srv.URL, Username: "u", Password: "p", TOTPSecret: rfcSecret})
-	auth := c.auth.(*loginAuth)
+	auth := c.auth().(*loginAuth)
 	// The clock starts 30 ms before the next TOTP code.
 	started := time.Now()
 	auth.now = func() time.Time { return time.Unix(1234567890, 0).Add(-30*time.Millisecond + time.Since(started)) }
@@ -490,7 +505,7 @@ func TestLoginIsNeverRetried(t *testing.T) {
 func TestEveryLoginUsesANewTOTPCode(t *testing.T) {
 	srv, _ := loginServer(t, nil)
 	c := newTestClient(t, Options{BaseURL: srv.URL, Username: "u", Password: "p", TOTPSecret: rfcSecret})
-	auth := c.auth.(*loginAuth)
+	auth := c.auth().(*loginAuth)
 	// The times and codes are test vectors of RFC 6238.
 	for _, step := range []struct {
 		unix int64

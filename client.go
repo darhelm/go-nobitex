@@ -38,6 +38,9 @@ func Version() string { return strings.TrimSpace(versionFile) }
 //
 // Private methods need one of three kinds of credentials: an API key, a token,
 // or a username and password. NewClient rejects a mix of them.
+//
+// Credentials are hidden when Options are printed, logged or written as JSON. Go
+// cannot do that for fmt and Options in an unexported field of your own struct.
 type Options struct {
 	// BaseURL defaults to DefaultBaseURL.
 	BaseURL string
@@ -95,7 +98,10 @@ type Client struct {
 	userAgent  string
 	maxRetries int
 	backoff    time.Duration
-	auth       authenticator // nil without credentials
+
+	// auth returns nil without credentials. It is a function because fmt prints
+	// what a struct or a pointer leads to, if a Client is in an unexported field.
+	auth func() authenticator
 }
 
 // NewClient returns a client. It checks the options and sends no request.
@@ -139,7 +145,9 @@ func NewClient(opts Options) (*Client, error) {
 	// redirected POST into a GET. The API does not use redirects.
 	c.http.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
-	if c.auth, err = newAuthenticator(c, opts); err != nil {
+	auth, err := newAuthenticator(c, opts)
+	c.auth = func() authenticator { return auth }
+	if err != nil {
 		return nil, fmt.Errorf("nobitex: %w", err)
 	}
 	return c, nil
@@ -213,7 +221,7 @@ func fetch[W, T any](ctx context.Context, c *Client, op string, r request, conve
 // do sends r, repeats it if that is allowed, and returns the body of a
 // successful response.
 func (c *Client) do(ctx context.Context, r request) ([]byte, error) {
-	if r.private && c.auth == nil {
+	if r.private && c.auth() == nil {
 		return nil, ErrNoCredentials
 	}
 	target := c.baseURL + r.path
@@ -241,7 +249,7 @@ func (c *Client) do(ctx context.Context, r request) ([]byte, error) {
 
 		if r.private && errors.Is(err, ErrUnauthorized) {
 			// A token can end early. Read again once if a new login can help.
-			if c.auth.rejected(ctx, req) && r.retry && !renewed {
+			if c.auth().rejected(ctx, req) && r.retry && !renewed {
 				renewed = true
 				continue
 			}
@@ -300,7 +308,7 @@ func (c *Client) newRequest(ctx context.Context, r request, target string, paylo
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if r.private {
-		if err := c.auth.authorize(ctx, req, payload); err != nil {
+		if err := c.auth().authorize(ctx, req, payload); err != nil {
 			return nil, err
 		}
 	}

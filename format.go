@@ -1,6 +1,7 @@
 package nobitex
 
 import (
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -9,9 +10,9 @@ import (
 
 const hidden = "[hidden]"
 
-// Format implements fmt.Formatter. It hides all credentials.
-func (o Options) Format(f fmt.State, verb rune) {
-	type plain Options // without this method
+type plainOptions Options // without the methods
+
+func (o Options) redacted() plainOptions {
 	for _, secret := range []*string{&o.APIPublicKey, &o.APIPrivateKey, &o.Token, &o.Username, &o.Password, &o.TOTPSecret} {
 		if *secret != "" {
 			*secret = hidden
@@ -20,7 +21,22 @@ func (o Options) Format(f fmt.State, verb rune) {
 	if u, err := url.Parse(o.BaseURL); err != nil || u.User != nil || strings.ContainsAny(o.BaseURL, "@?#") {
 		o.BaseURL = hidden // NewClient rejects it, but it can hold a password
 	}
-	_, _ = fmt.Fprintf(f, fmt.FormatString(f, verb), plain(o))
+	return plainOptions(o)
+}
+
+// Format implements fmt.Formatter. It hides all credentials.
+func (o Options) Format(f fmt.State, verb rune) {
+	_, _ = fmt.Fprintf(f, fmt.FormatString(f, verb), o.redacted())
+}
+
+// MarshalJSON implements json.Marshaler. It hides all credentials, and leaves out
+// HTTPClient and Captcha.
+func (o Options) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		plainOptions
+		HTTPClient any `json:",omitempty"`
+		Captcha    any `json:",omitempty"`
+	}{plainOptions: o.redacted()})
 }
 
 // LogValue implements slog.LogValuer. It hides all credentials.

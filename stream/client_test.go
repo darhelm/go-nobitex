@@ -3,6 +3,7 @@ package stream
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -704,8 +705,17 @@ func TestFormattingHidesCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, v := range []any{opts, &opts, c, sub} {
+	type config struct {
+		Options Options
+		Pointer *Options
+		Client  *Client
+		client  *Client
+	}
+	for _, v := range []any{opts, &opts, c, sub, config{opts, &opts, c, c}} {
 		var out bytes.Buffer
+		if err := json.NewEncoder(&out).Encode(v); err != nil {
+			t.Errorf("%T: %v", v, err)
+		}
 		for _, format := range []string{"%v", "%+v", "%#v", "%s", "%d"} {
 			fmt.Fprintf(&out, format+"\n", v)
 		}
@@ -714,6 +724,10 @@ func TestFormattingHidesCredentials(t *testing.T) {
 		if strings.Contains(out.String(), "s3cret") {
 			t.Errorf("%T: %s", v, out.String())
 		}
+	}
+	opts.URL = TestnetURL
+	if data, err := json.Marshal(opts); err != nil || string(data) != `{"URL":"`+TestnetURL+`"}` {
+		t.Errorf("got %s, %v", data, err)
 	}
 	if got := fmt.Sprintf("%+v", c); got != "stream.Client{wss://ws.nobitex.ir/connection/websocket}" {
 		t.Errorf("got %s", got)

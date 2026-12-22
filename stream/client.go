@@ -2,6 +2,7 @@ package stream
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -64,10 +65,20 @@ type Options struct {
 // Format implements fmt.Formatter. It hides all credentials.
 func (o Options) Format(f fmt.State, verb rune) {
 	type plain Options // without this method
-	if strings.ContainsAny(o.URL, "@?#") {
-		o.URL = "[hidden]" // New rejects it, but it can hold a password
-	}
+	o.URL = o.safeURL()
 	_, _ = fmt.Fprintf(f, fmt.FormatString(f, verb), plain(o))
+}
+
+func (o Options) safeURL() string {
+	if strings.ContainsAny(o.URL, "@?#") {
+		return "[hidden]" // New rejects it, but it can hold a password
+	}
+	return o.URL
+}
+
+// MarshalJSON implements json.Marshaler. It writes the URL only.
+func (o Options) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct{ URL string }{o.safeURL()})
 }
 
 // LogValue implements slog.LogValuer. It hides all credentials.
