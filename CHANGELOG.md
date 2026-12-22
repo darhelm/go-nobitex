@@ -132,7 +132,8 @@ Go 1.26 or later is required.
 - `Markets`, `OrderBooks`, `Depth` and `Candles` for market data.
 - Stop, OCO and exit orders, `ReplaceOrder` and `EditExitOrder`.
 - Paging and all documented filters for orders and trades.
-- The `stream` package for live data over WebSocket.
+- The `stream` package for live data over WebSocket. `OnSubscribe` tells when a channel is active, which is the time to load
+  a snapshot over REST.
 - Retries for reads, a default timeout, a size limit for responses, and errors that work with `errors.Is`.
 - Checks of order values before anything is sent.
 - `ErrOutcomeUnknown` tells a lost response from a rejected order. `CancelOrders` also returns it when it failed after some

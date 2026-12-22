@@ -90,6 +90,9 @@ func subscribe[W, T any](c *Client, channel string, handler func(T), convert fun
 	}
 	s := &Subscription{client: c, channel: channel, sub: sub}
 	report := func(e *ChannelError) {
+		if s.ended.Load() && !e.Final {
+			return
+		}
 		e.Channel = channel
 		c.report(e)
 	}
@@ -110,6 +113,9 @@ func subscribe[W, T any](c *Client, channel string, handler func(T), convert fun
 			report(&ChannelError{Err: ErrMessagesLost})
 		}
 		again = true
+		if c.opts.OnSubscribe != nil && !s.ended.Load() && !c.closed.Load() {
+			c.opts.OnSubscribe(channel)
+		}
 	})
 	sub.OnError(func(e centrifuge.SubscriptionErrorEvent) {
 		if isFinal(e.Error) {

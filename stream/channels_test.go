@@ -404,6 +404,116 @@ func TestExpiringSubscription(t *testing.T) {
 	s.expect("pong")
 }
 
+func TestOnSubscribe(t *testing.T) {
+	s := newServer(t)
+	calls := make(chan string, 10) // what the user sees, in order
+	replies := 0
+	s.onSubscribe = func(string) string {
+		switch replies++; replies {
+		case 2:
+			return `"subscribe":{"recoverable":true,"epoch":"other","offset":500,"positioned":true,"was_recovering":true}`
+		case 3:
+			return `"subscribe":{"recoverable":true,"epoch":"other","offset":502,"positioned":true,"recovered":true,"was_recovering":true,` +
+				`"publications":[{"data":7,"offset":502}]}`
+		}
+		return ""
+	}
+	c := newTestClient(t, Options{
+		URL:       s.url(),
+		OnConnect: func() { calls <- "connect" },
+		// The library drops messages that arrive before the subscription is active.
+		OnSubscribe: func(channel string) { calls <- "subscribe " + channel; s.last().send(push(channel, "1", 501)) },
+		OnError: func(err error) {
+			if errors.Is(err, ErrMessagesLost) {
+				calls <- "lost"
+			}
+		},
+	})
+	if _, err := subscribe(c, "public:x", func(n int) { calls <- fmt.Sprint(n) }, func(n int) (int, error) { return n, nil }); err != nil {
+		t.Fatal(err)
+	}
+	connect(t, c)
+	for i, want := range [][]string{
+		{"connect", "subscribe public:x", "1"},
+		{"connect", "lost", "subscribe public:x", "1"},
+		{"connect", "subscribe public:x", "7", "1"},
+	} {
+		if i > 0 {
+			_ = s.last().Close()
+		}
+		for _, w := range want {
+			if got := receive(t, calls); got != w {
+				t.Fatalf("connection %d: got %q, want %q", i+1, got, w)
+			}
+		}
+	}
+}
+
+func TestOnSubscribeIsNotCalled(t *testing.T) {
+	reject := func(s *server) {
+		s.onSubscribe = func(string) string { return `"error":{"code":103,"message":"permission denied"}` }
+	}
+	lose := func(s *server) { s.onSubscribe = func(string) string { return `"subscribe":{}` } }
+	for name, tt := range map[string]struct {
+		prepare func(*server)
+		stop    func(*Client, *Subscription) // in OnError
+		calls   int
+	}{
+		"after a rejection":              {reject, func(*Client, *Subscription) {}, 0},
+		"after Unsubscribe in OnError":   {lose, func(_ *Client, sub *Subscription) { sub.Unsubscribe() }, 1},
+		"after Close in OnError":         {lose, func(c *Client, _ *Subscription) { c.Close() }, 1},
+		"after both in the same OnError": {lose, func(c *Client, sub *Subscription) { sub.Unsubscribe(); c.Close() }, 1},
+	} {
+		s := newServer(t)
+		tt.prepare(s)
+		var c *Client
+		var sub *Subscription
+		subscribed, stopped := make(chan string, 10), make(chan bool, 10)
+		c = newTestClient(t, Options{URL: s.url(), OnSubscribe: func(channel string) { subscribed <- channel }, OnError: func(err error) {
+			var channelErr *ChannelError
+			if errors.As(err, &channelErr) {
+				tt.stop(c, sub)
+				stopped <- true
+			}
+		}})
+		sub, err := channelTests[0].subscribe(c, make(chan any, 1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		connect(t, c)
+		if tt.calls > 0 {
+			receive(t, subscribed)
+			_ = s.last().Close()
+		}
+		receive(t, stopped)
+		time.Sleep(10 * time.Millisecond)
+		if len(subscribed) != 0 {
+			t.Errorf("%s: OnSubscribe was called", name)
+		}
+	}
+}
+
+func TestNothingIsReportedAfterUnsubscribe(t *testing.T) {
+	s := newServer(t)
+	read, stopped := make(chan bool, 1), make(chan bool)
+	c := newTestClient(t, Options{URL: s.url(), OnError: func(err error) { t.Errorf("OnError: %v", err) }})
+	sub, err := subscribe(c, "public:x", func(int) {}, func(int) (int, error) {
+		read <- true
+		<-stopped
+		return 0, errors.New("unreadable")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	connect(t, c)
+	s.expect("subscribe public:x")
+	s.last().send(push("public:x", "1", 101))
+	receive(t, read)
+	sub.Unsubscribe()
+	close(stopped)
+	time.Sleep(10 * time.Millisecond)
+}
+
 func TestGapWithoutRecoveryIsReported(t *testing.T) {
 	s := newServer(t)
 	s.onSubscribe = func(string) string { return `"subscribe":{}` }

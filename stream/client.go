@@ -60,6 +60,13 @@ type Options struct {
 	// messages. Unless a ChannelError is Final, the client goes on by itself.
 	// Before it gives up as a whole, it calls OnDisconnect with a Final error.
 	OnError func(error)
+
+	// OnSubscribe is called each time the server has confirmed a subscription,
+	// also after a reconnection. Changes from then on arrive as messages, so this
+	// is the time to load the current state over REST. Do that in a goroutine if
+	// it can take more than a second. If messages were lost, OnError gets
+	// ErrMessagesLost first.
+	OnSubscribe func(channel string)
 }
 
 // Format implements fmt.Formatter. It hides all credentials.
