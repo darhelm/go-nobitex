@@ -58,6 +58,15 @@ func newAuthenticator(c *Client, opts Options) (authenticator, error) {
 	hasToken := opts.Token != ""
 	hasLogin := opts.Username != "" || opts.Password != ""
 
+	for _, field := range []struct{ name, value string }{
+		{"APIPublicKey", opts.APIPublicKey}, {"APIPrivateKey", opts.APIPrivateKey}, {"Token", opts.Token},
+		{"Username", opts.Username}, {"Password", opts.Password}, {"TOTPSecret", opts.TOTPSecret},
+	} {
+		if field.value == hidden {
+			return nil, fmt.Errorf("%s is %q: Options written as JSON do not contain the credentials", field.name, hidden)
+		}
+	}
+
 	switch {
 	case hasKey && hasToken, hasKey && hasLogin, hasToken && hasLogin:
 		return nil, errors.New("set only one of APIPublicKey with APIPrivateKey, Token, or Username with Password")

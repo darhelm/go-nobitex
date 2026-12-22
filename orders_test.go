@@ -446,6 +446,28 @@ func TestOutcomeOfAFailedBulkCancel(t *testing.T) {
 	}
 }
 
+func TestEndedContextIsNoUnknownOutcome(t *testing.T) {
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	srv := replies(t, 200, `{"status":"ok"}`)
+	for name, call := range writes {
+		for ctx, want := range map[context.Context]error{canceled: context.Canceled, expired: context.DeadlineExceeded} {
+			for _, opts := range []Options{{Token: "t"}, {APIPublicKey: docsPublicKey, APIPrivateKey: docsPrivateKey}, {Username: "u", Password: "p"}} {
+				opts.BaseURL = srv.URL
+				err := call(ctx, newTestClient(t, opts))
+				if !errors.Is(err, want) || errors.Is(err, ErrOutcomeUnknown) || strings.Contains(err.Error(), "taken effect") {
+					t.Errorf("%s: err = %v, want %v", name, err, want)
+				}
+			}
+		}
+	}
+	if srv.count() != 0 {
+		t.Errorf("%d requests were sent", srv.count())
+	}
+}
+
 func TestWritesAreSentOnce(t *testing.T) {
 	for name, call := range writes {
 		for _, status := range []int{429, 500, 503} {

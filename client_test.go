@@ -85,6 +85,19 @@ func TestBaseURLTrailingSlash(t *testing.T) {
 	srv.last(t).check(t, "GET", "/read", "")
 }
 
+func TestBadUserAgentIsRefused(t *testing.T) {
+	for _, bad := range []string{"MyBot\n", "a\r\nX: y", "a\x00", "a\x7f"} {
+		if _, err := NewClient(Options{UserAgent: bad}); err == nil || !strings.Contains(err.Error(), "UserAgent") {
+			t.Errorf("%q: err = %v", bad, err)
+		}
+	}
+	srv := replies(t, 200, `{}`)
+	c := newTestClient(t, Options{BaseURL: srv.URL, UserAgent: "My Bot/1.0 (ربات)"})
+	if _, err := c.do(t.Context(), readRequest); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestUserAgent(t *testing.T) {
 	for in, want := range map[string]string{
 		"":                    "TraderBot/go-nobitex-" + Version(),

@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const (
@@ -41,6 +42,8 @@ func Version() string { return strings.TrimSpace(versionFile) }
 //
 // Credentials are hidden when Options are printed, logged or written as JSON. Go
 // cannot do that for fmt and Options in an unexported field of your own struct.
+// A struct that embeds Options inherits these methods, so its other fields are
+// missing from the output. Use a named field instead.
 type Options struct {
 	// BaseURL defaults to DefaultBaseURL.
 	BaseURL string
@@ -104,6 +107,12 @@ type Client struct {
 	auth func() authenticator
 }
 
+// validBaseURL allows no "@", so that a valid URL never holds a password.
+func validBaseURL(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" && !strings.ContainsAny(s, "@?#")
+}
+
 // NewClient returns a client. It checks the options and sends no request.
 func NewClient(opts Options) (*Client, error) {
 	c := &Client{
@@ -116,12 +125,13 @@ func NewClient(opts Options) (*Client, error) {
 	if c.baseURL == "" {
 		c.baseURL = DefaultBaseURL
 	}
-	base, err := url.Parse(c.baseURL)
-	if err != nil || base.Scheme != "https" && base.Scheme != "http" || base.Host == "" ||
-		base.User != nil || strings.ContainsAny(c.baseURL, "?#") {
+	if !validBaseURL(c.baseURL) {
 		return nil, errors.New("nobitex: BaseURL must be an http or https URL with a host and an optional path")
 	}
 
+	if strings.ContainsFunc(opts.UserAgent, unicode.IsControl) {
+		return nil, errors.New("nobitex: UserAgent has a control character")
+	}
 	if opts.UserAgent != "" {
 		c.userAgent = "TraderBot/" + strings.TrimPrefix(opts.UserAgent, "TraderBot/")
 	}
@@ -317,6 +327,9 @@ func (c *Client) newRequest(ctx context.Context, r request, target string, paylo
 
 // send makes one attempt.
 func (c *Client) send(req *http.Request, r request) (body []byte, retryable bool, err error) {
+	if err := req.Context().Err(); err != nil {
+		return nil, false, fmt.Errorf("the request was not sent: %w", err)
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		var urlErr *url.Error

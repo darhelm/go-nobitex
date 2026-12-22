@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"net/url"
-	"strings"
 )
 
 const hidden = "[hidden]"
@@ -18,8 +16,8 @@ func (o Options) redacted() plainOptions {
 			*secret = hidden
 		}
 	}
-	if u, err := url.Parse(o.BaseURL); err != nil || u.User != nil || strings.ContainsAny(o.BaseURL, "@?#") {
-		o.BaseURL = hidden // NewClient rejects it, but it can hold a password
+	if o.BaseURL != "" && !validBaseURL(o.BaseURL) {
+		o.BaseURL = hidden // it can hold a password
 	}
 	return plainOptions(o)
 }
@@ -30,7 +28,7 @@ func (o Options) Format(f fmt.State, verb rune) {
 }
 
 // MarshalJSON implements json.Marshaler. It hides all credentials, and leaves out
-// HTTPClient and Captcha.
+// HTTPClient and Captcha. NewClient refuses Options with hidden credentials.
 func (o Options) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
 		plainOptions

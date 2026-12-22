@@ -69,6 +69,61 @@ func TestOptionsAsJSON(t *testing.T) {
 	}
 }
 
+func TestFormattingHidesBadURLs(t *testing.T) {
+	for _, bad := range []string{"https://s3cret@a", "https://s3cret:x@a", "u:s3cret@a", "u:s3cret@a:443/x", "s3cret@a", "//u:s3cret@a", "https:/u:s3cret@a",
+		"https://u:s3cret%40a", "https://a/#s3cret", "https://a?token=s3cret", "://u:s3cret", "https://u:s3cret", "https://a/u:s3cret@b", "s3cret"} {
+		opts := Options{BaseURL: bad}
+		if _, err := NewClient(opts); err == nil || strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("%s: err = %v", bad, err)
+		}
+		data, err := json.Marshal(opts)
+		if err != nil {
+			t.Error(err)
+		}
+		out := bytes.NewBuffer(data)
+		fmt.Fprintf(out, "%v %+v %#v %s %q", opts, opts, opts, &opts, opts)
+		slog.New(slog.NewJSONHandler(out, nil)).Info("m", "v", opts)
+		if strings.Contains(out.String(), "s3cret") {
+			t.Errorf("%s: %s", bad, out)
+		}
+	}
+	if got := fmt.Sprintf("%+v", Options{BaseURL: TestnetBaseURL + "/"}); !strings.Contains(got, TestnetBaseURL) {
+		t.Errorf("got %s", got)
+	}
+	if got := fmt.Sprintf("%+v", Options{}); strings.Contains(got, "hidden") {
+		t.Errorf("got %s", got)
+	}
+}
+
+func TestHiddenCredentialsAreRefused(t *testing.T) {
+	for name, opts := range map[string]Options{
+		"APIPublicKey": {APIPublicKey: docsPublicKey, APIPrivateKey: docsPrivateKey},
+		"Token":        {Token: "t"},
+		"Username":     {Username: "u", Password: "p", TOTPSecret: rfcSecret},
+	} {
+		data, err := json.Marshal(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var read Options
+		if err := json.Unmarshal(data, &read); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := NewClient(read); err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "[hidden]") {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+	for name, opts := range map[string]Options{
+		"APIPrivateKey": {APIPublicKey: docsPublicKey, APIPrivateKey: "[hidden]"},
+		"Password":      {Username: "u", Password: "[hidden]"},
+		"TOTPSecret":    {Username: "u", Password: "p", TOTPSecret: "[hidden]"},
+	} {
+		if _, err := NewClient(opts); err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "[hidden]") {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}
+
 func TestFormattingHidesCredentials(t *testing.T) {
 	secrets := []string{docsPublicKey, docsPrivateKey, "s3cret-token", "user@example.com", "hunter2", rfcSecret, "url-password"}
 	for name, opts := range map[string]Options{

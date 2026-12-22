@@ -230,7 +230,9 @@ open, and an equal order only within 10 seconds. [EXAMPLES.md](EXAMPLES.md#place
 - **Fees.** The fee of a buy is in the source currency, and that of a sell in the quote currency.
 - **Duplicate orders.** Nobitex rejects an equal order within 10 seconds, unless `AllowDuplicate` is set.
 - **Logging.** `Client` and the `Options` of both packages hide credentials when you print, log or marshal them. Go cannot do
-  that for `Options` in an unexported field of your own struct, so do not print such a struct.
+  that for `Options` in an unexported field of your own struct, so do not print such a struct. A struct that embeds
+  `Options` loses its other fields in the output, so use a named field. `NewClient` refuses options that were read back from
+  such JSON, because their credentials are gone.
 
 The live API differs from the official docs in these points:
 
