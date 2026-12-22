@@ -30,12 +30,13 @@ const rfcSecret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
 func TestCredentialOptions(t *testing.T) {
 	key := Options{APIPublicKey: docsPublicKey, APIPrivateKey: docsPrivateKey}
 	valid := map[string]Options{
-		"none":                {},
-		"api key":             key,
-		"api key, no padding": {APIPublicKey: docsPublicKey, APIPrivateKey: strings.TrimRight(docsPrivateKey, "=")},
-		"token":               {Token: "t"},
-		"login":               {Username: "u", Password: "p"},
-		"login with TOTP":     {Username: "u", Password: "p", TOTPSecret: rfcSecret},
+		"none":                 {},
+		"api key":              key,
+		"api key, end of line": {APIPublicKey: docsPublicKey + "\n", APIPrivateKey: " " + docsPrivateKey + "\r\n"},
+		"api key, no padding":  {APIPublicKey: docsPublicKey, APIPrivateKey: strings.TrimRight(docsPrivateKey, "=")},
+		"token":                {Token: "t"},
+		"login":                {Username: "u", Password: "p"},
+		"login with TOTP":      {Username: "u", Password: "p", TOTPSecret: rfcSecret},
 	}
 	for name, opts := range valid {
 		if _, err := NewClient(opts); err != nil {
@@ -51,6 +52,9 @@ func TestCredentialOptions(t *testing.T) {
 		"swapped keys":       {APIPublicKey: docsPrivateKey, APIPrivateKey: docsPublicKey},
 		"short private key":  {APIPublicKey: docsPublicKey, APIPrivateKey: "c2hvcnQ="},
 		"private not base64": {APIPublicKey: docsPublicKey, APIPrivateKey: "!!!"},
+		"line break in key":  {APIPublicKey: docsPublicKey[:9] + "\n" + docsPublicKey[9:], APIPrivateKey: docsPrivateKey},
+		"space in key":       {APIPublicKey: docsPublicKey[:9] + " " + docsPublicKey[9:], APIPrivateKey: docsPrivateKey},
+		"break in private":   {APIPublicKey: docsPublicKey, APIPrivateKey: docsPrivateKey[:9] + "\r\n" + docsPrivateKey[9:]},
 		"api key and token":  both,
 		"token and login":    {Token: "t", Username: "u", Password: "p"},
 		"username only":      {Username: "u"},
@@ -389,6 +393,78 @@ func TestFailedLoginIsNotRepeatedAtOnce(t *testing.T) {
 	clock = clock.Add(loginCooldown + time.Second)
 	if _, err := c.do(t.Context(), readPrivate()); err == nil || logins() != 2 {
 		t.Errorf("after the pause: %v, %d logins", err, logins())
+	}
+}
+
+func TestFailedLoginIsShared(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	for name, handler := range map[string]http.HandlerFunc{
+		"page":           func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "<html>maintenance</html>") },
+		"no token":       func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `{"status":"success"}`) },
+		"wrong password": func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(403) },
+		"timeout":        func(http.ResponseWriter, *http.Request) { <-release },
+		"broken":         func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) },
+	} {
+		srv := newRecorder(t, func(w http.ResponseWriter, r *http.Request, _ int) { handler(w, r) })
+		c := newTestClient(t, Options{BaseURL: srv.URL, Username: "u", Password: "p", TOTPSecret: rfcSecret,
+			HTTPClient: &http.Client{Transport: guard{t.Errorf}, Timeout: 40 * time.Millisecond}})
+		var wg sync.WaitGroup
+		for range 20 {
+			wg.Go(func() {
+				_, err := c.Balance(t.Context(), "btc")
+				if err == nil || errors.Is(err, ErrUnauthorized) != (name == "wrong password") {
+					t.Errorf("%s: err = %v", name, err)
+				}
+			})
+		}
+		wg.Wait()
+		if srv.count() != 1 {
+			t.Errorf("%s: 20 calls caused %d logins, want 1", name, srv.count())
+		}
+	}
+}
+
+func TestLoginAfterACallerGaveUp(t *testing.T) {
+	first := make(chan struct{})
+	srv := newRecorder(t, func(w http.ResponseWriter, r *http.Request, n int) {
+		if n == 1 {
+			close(first)
+			<-r.Context().Done()
+			return
+		}
+		_, _ = io.WriteString(w, `{"status":"success","key":"k","expiresIn":14400}`)
+	})
+	c := newTestClient(t, Options{BaseURL: srv.URL, Username: "u", Password: "p", TOTPSecret: rfcSecret})
+	auth := c.auth.(*loginAuth)
+	// The clock starts 30 ms before the next TOTP code.
+	started := time.Now()
+	auth.now = func() time.Time { return time.Unix(1234567890, 0).Add(-30*time.Millisecond + time.Since(started)) }
+
+	ctx, cancel := context.WithCancel(t.Context())
+	go func() { <-first; cancel() }()
+	if _, err := auth.current(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+	// A code works only once, so the next login waits, but not longer than its caller.
+	short, cancelShort := context.WithTimeout(t.Context(), time.Millisecond)
+	defer cancelShort()
+	if _, err := auth.current(short); !errors.Is(err, context.DeadlineExceeded) || srv.count() != 1 {
+		t.Errorf("err = %v after %d logins", err, srv.count())
+	}
+	if token, err := auth.current(t.Context()); err != nil || token != "k" || srv.count() != 2 {
+		t.Fatalf("got %q, %v after %d logins", token, err, srv.count())
+	}
+	if a, b := srv.reqs[0].Header.Get("X-TOTP"), srv.reqs[1].Header.Get("X-TOTP"); a == b || b != "005924" {
+		t.Errorf("sent the codes %q and %q", a, b)
+	}
+}
+
+func TestFailedLoginResponseIsNotKept(t *testing.T) {
+	srv := replies(t, 200, `{"status":"mfa","key":"s3cret"}`)
+	_, err := newTestClient(t, Options{BaseURL: srv.URL, Username: "u", Password: "p"}).Balance(t.Context(), "btc")
+	if got := wantAPIError(t, err, 200, ""); len(got.Body) != 0 || strings.Contains(fmt.Sprintf("%+v", got), "s3cret") {
+		t.Errorf("err = %+v", got)
 	}
 }
 

@@ -17,7 +17,7 @@ const (
 	loginLifetime    = 4 * time.Hour
 	rememberLifetime = 30 * 24 * time.Hour
 
-	// loginCooldown is how long a rejected login is remembered. Nobitex allows
+	// loginCooldown is how long a failed login is remembered. Nobitex allows
 	// 30 logins in 10 minutes, and blocks the IP address after too many failures.
 	loginCooldown = 30 * time.Second
 
@@ -101,8 +101,10 @@ func newKeyAuth(public, private string) (*keyAuth, error) {
 }
 
 func decodeKey(s string) ([]byte, error) {
-	key, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(strings.TrimSpace(s), "="))
-	if err != nil || len(key) != 32 {
+	s = strings.TrimSpace(s)
+	key, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(s, "="))
+	// The decoder skips line breaks, but the key must be sent without them.
+	if err != nil || len(key) != 32 || strings.ContainsAny(s, "\r\n") {
 		return nil, errors.New("is not a 32-byte key in URL-safe Base64")
 	}
 	return key, nil
@@ -150,8 +152,9 @@ type loginAuth struct {
 	token       string
 	issued      time.Time
 	expires     time.Time
-	failure     error // the last login, if it was rejected
+	failure     error // the last login, if it failed
 	failedUntil time.Time
+	codeStep    int64 // of the last TOTP code that was sent
 }
 
 func newLoginAuth(c *Client, opts Options) (*loginAuth, error) {
@@ -213,10 +216,14 @@ func (a *loginAuth) current(ctx context.Context) (string, error) {
 	token, lifetime, err := a.login(ctx)
 	if err != nil {
 		err = fmt.Errorf("login: %w", err)
+		pause := loginCooldown
 		var apiErr *APIError
 		if errors.As(err, &apiErr) {
-			a.failure, a.failedUntil = err, now.Add(max(loginCooldown, apiErr.RetryAfter))
+			pause = max(pause, apiErr.RetryAfter)
+		} else if ctx.Err() != nil {
+			return "", err // this caller gave up, which says nothing about the next
 		}
+		a.failure, a.failedUntil = err, a.now().Add(pause)
 		return "", err
 	}
 	a.token, a.issued = token, now
@@ -239,7 +246,24 @@ func (a *loginAuth) rejected(ctx context.Context, req *http.Request) bool {
 	return true
 }
 
+// waitForNewCode waits until the TOTP code differs from the last one sent, because
+// a code works only once.
+func (a *loginAuth) waitForNewCode(ctx context.Context) error {
+	for a.totpKey != nil && a.now().Unix()/totpSeconds == a.codeStep {
+		next := time.Unix((a.codeStep+1)*totpSeconds, 0)
+		select {
+		case <-time.After(next.Sub(a.now())):
+		case <-ctx.Done():
+			return fmt.Errorf("waiting for a new TOTP code: %w", ctx.Err())
+		}
+	}
+	return nil
+}
+
 func (a *loginAuth) login(ctx context.Context) (token string, lifetime time.Duration, err error) {
+	if err := a.waitForNewCode(ctx); err != nil {
+		return "", 0, err
+	}
 	captcha := Captcha{Response: "api"}
 	if a.captcha != nil {
 		if captcha, err = a.captcha(ctx); err != nil {
@@ -260,11 +284,18 @@ func (a *loginAuth) login(ctx context.Context) (token string, lifetime time.Dura
 	}
 	header := http.Header{}
 	if a.totpKey != nil {
-		header.Set("X-TOTP", totpCode(a.totpKey, a.now()))
+		now := a.now()
+		a.codeStep = now.Unix() / totpSeconds
+		header.Set("X-TOTP", totpCode(a.totpKey, now))
 	}
 
 	r := request{method: http.MethodPost, path: "/auth/login/", body: body, header: header, sensitive: true}
 	data, err := a.client.do(ctx, r)
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden {
+		// Documented as "the username or password is invalid".
+		return "", 0, fmt.Errorf("%w: %w", ErrUnauthorized, err)
+	}
 	if err != nil {
 		return "", 0, err
 	}
