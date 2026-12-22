@@ -356,6 +356,8 @@ func (w wireOrderUpdate) convert() (OrderUpdate, error) {
 	if w.OrderID <= 0 {
 		idErr = errors.New("orderId is missing")
 	}
+	err := errors.Join(idErr, sideErr, wire.Require("status", w.Status, "srcCurrency", w.SrcCurrency, "dstCurrency", w.DstCurrency,
+		"orderType", w.OrderType, "amount", string(w.Amount)))
 	return OrderUpdate{
 		OrderID:       w.OrderID,
 		ClientOrderID: w.ClientOrderID,
@@ -375,8 +377,7 @@ func (w wireOrderUpdate) convert() (OrderUpdate, error) {
 		TradeID:       w.TradeID,
 		TradePrice:    string(w.TradePrice),
 		TradeAmount:   string(w.TradeAmount),
-	}, errors.Join(idErr, sideErr, wire.Require("status", w.Status, "srcCurrency", w.SrcCurrency, "dstCurrency", w.DstCurrency,
-		"orderType", w.OrderType, "amount", string(w.Amount)))
+	}, err
 }
 
 // SubscribeMyTrades calls handler for every trade of the user. It needs
