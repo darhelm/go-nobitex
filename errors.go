@@ -31,8 +31,8 @@ var (
 
 	// ErrOutcomeUnknown matches an error of a method that places, changes or
 	// cancels orders, if it does not tell whether Nobitex did it: after a network
-	// error or timeout, HTTP 3xx, 408 and 5xx, and a response that is unreadable
-	// or incomplete. CancelOrders may also have done a part of its work. Look at
+	// error or timeout, HTTP 3xx, 408 and 5xx, and a response that is unreadable,
+	// incomplete or contradicts its HTTP status. CancelOrders may also have done a part of its work. Look at
 	// your orders before you do anything else, see PlaceOrder and CancelOrders.
 	ErrOutcomeUnknown = errors.New("outcome unknown")
 
@@ -131,7 +131,7 @@ func (e *DecodeError) Is(target error) bool { return target == ErrOutcomeUnknown
 func newDecodeError(r request, body []byte, err error) *DecodeError {
 	e := &DecodeError{Err: err, write: r.changes()}
 	if e.write {
-		e.accepted = startsOK.Match(body) || isOK(readStatus(body))
+		e.accepted = saysOK(body)
 		if m := orderID.FindSubmatch(body); m != nil {
 			e.OrderID, _ = strconv.ParseInt(string(m[1]), 10, 64)
 		}
@@ -170,6 +170,9 @@ func readStatus(body []byte) any {
 	return envelope.Status
 }
 
+// saysOK also reads a body that breaks off.
+func saysOK(body []byte) bool { return startsOK.Match(body) || isOK(readStatus(body)) }
+
 func isOK(status any) bool { return status == "ok" || status == "success" }
 
 // isFailure reports whether a body sent with a 2xx status has a text as its
@@ -206,7 +209,7 @@ func newAPIError(r request, resp *http.Response, body []byte) *APIError {
 
 	e.Code = text("code")
 	if r.changes() {
-		refused := resp.StatusCode/100 == 4 && resp.StatusCode != http.StatusRequestTimeout ||
+		refused := resp.StatusCode/100 == 4 && resp.StatusCode != http.StatusRequestTimeout && !saysOK(body) ||
 			resp.StatusCode/100 == 2 && readStatus(body) == "failed"
 		e.unknown = !refused || r.bulk && !e.beforeAnyWork()
 	}
@@ -225,6 +228,9 @@ func newAPIError(r request, resp *http.Response, body []byte) *APIError {
 	if e.Message == "" {
 		e.Message = "unknown error"
 	}
+	if r.changes() && saysOK(body) {
+		e.Message += ", but it says that the request was accepted"
+	}
 
 	now := time.Now()
 	e.RetryAfter = max(parseRetryAfter(text("backOff"), now), parseRetryAfter(resp.Header.Get("Retry-After"), now))
@@ -239,7 +245,7 @@ func (e *APIError) beforeAnyWork() bool {
 		return true
 	}
 	switch e.Code {
-	case "ParseError", "InvalidMarketPair", "TradingUnavailable", "FeatureUnavailable":
+	case "TooManyRequests", "ParseError", "InvalidMarketPair", "TradingUnavailable", "FeatureUnavailable":
 		return true
 	}
 	return false

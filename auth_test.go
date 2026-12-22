@@ -476,10 +476,18 @@ func TestLoginAfterACallerGaveUp(t *testing.T) {
 }
 
 func TestFailedLoginResponseIsNotKept(t *testing.T) {
-	srv := replies(t, 200, `{"status":"mfa","key":"s3cret"}`)
-	_, err := newTestClient(t, Options{BaseURL: srv.URL, Username: "u", Password: "p"}).Balance(t.Context(), "btc")
-	if got := wantAPIError(t, err, 200, ""); len(got.Body) != 0 || strings.Contains(fmt.Sprintf("%+v", got), "s3cret") {
-		t.Errorf("err = %+v", got)
+	for body, statuses := range map[string][]int{
+		`{"status":"mfa","key":"s3cret"}`:                      {200, 302, 400, 401, 403, 429, 500},
+		`{"status":"ok","key":"s3cret","message":"try again"}`: {302, 400, 401, 403, 429, 500},
+		`<html>s3cret`: {302, 400, 401, 403, 429, 500},
+	} {
+		for _, status := range statuses {
+			srv := replies(t, status, body)
+			_, err := newTestClient(t, Options{BaseURL: srv.URL, Username: "u", Password: "p"}).Balance(t.Context(), "btc")
+			if got := wantAPIError(t, err, status, ""); len(got.Body) != 0 || strings.Contains(fmt.Sprintf("%+v %#v %v", got, got, err), "s3cret") {
+				t.Errorf("err = %+v", got)
+			}
+		}
 	}
 }
 

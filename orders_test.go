@@ -416,6 +416,7 @@ func TestOutcomeOfAFailedBulkCancel(t *testing.T) {
 		{"unauthorized", 401, ``, false},
 		{"forbidden", 403, ``, false},
 		{"rate limit", 429, ``, false},
+		{"rate limit as a code", 200, `{"status":"failed","code":"TooManyRequests"}`, false},
 
 		// These can come after some orders were canceled.
 		{"other code", 200, `{"status":"failed","code":"OrderNotCancellable"}`, true},

@@ -118,6 +118,10 @@ func TestOutcomeUnknown(t *testing.T) {
 		{"incomplete order", 200, incomplete, true, "was accepted, but the response cannot be read (order 77)", 77},
 		{"incomplete order, other layout", 200, "{ \"order\" : { \"type\":\"buy\", \"id\" : 77 },\n\"status\" : \"ok\" }", true, "was accepted", 77},
 		{"list of orders", 200, `{"status":"ok","orders":[{"id":27},{"id":28}]}`, true, "was accepted", 27},
+		{"bad request that says ok", 400, `{"status":"ok","order":` + placedOrder + `}`, true, "Bad Request, but it says", 0},
+		{"not found that says success", 404, `{ "message":"m", "status" : "success" }`, true, "m, but it says", 0},
+		{"cut off response that says ok", 422, `{"status": "ok", "order":{"id":2`, true, "but it says", 0},
+		{"forbidden that says ok", 403, `{"status":"ok"}`, true, "but it says", 0},
 
 		{"refused", 200, `{"status":"failed","code":"SmallOrder"}`, false, "SmallOrder", 0},
 		{"bad request", 400, `{"status":"failed","code":"ParseError"}`, false, "ParseError", 0},
