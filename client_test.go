@@ -87,7 +87,7 @@ func TestBaseURLTrailingSlash(t *testing.T) {
 
 func TestUserAgent(t *testing.T) {
 	for in, want := range map[string]string{
-		"":                    "TraderBot/go-nobitex-" + version(),
+		"":                    "TraderBot/go-nobitex-" + Version(),
 		"MyBot-1.0":           "TraderBot/MyBot-1.0",
 		"TraderBot/MyBot-1.0": "TraderBot/MyBot-1.0",
 	} {

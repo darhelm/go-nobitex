@@ -31,7 +31,8 @@ const (
 //go:embed version
 var versionFile string
 
-func version() string { return strings.TrimSpace(versionFile) }
+// Version returns the version of this package, such as "0.3.0".
+func Version() string { return strings.TrimSpace(versionFile) }
 
 // Options configures a Client. The zero value is a client for public data.
 //
@@ -100,7 +101,7 @@ type Client struct {
 func NewClient(opts Options) (*Client, error) {
 	c := &Client{
 		baseURL:    strings.TrimRight(opts.BaseURL, "/"),
-		userAgent:  "TraderBot/go-nobitex-" + version(),
+		userAgent:  "TraderBot/go-nobitex-" + Version(),
 		maxRetries: opts.MaxRetries,
 		backoff:    defaultBackoff,
 	}
