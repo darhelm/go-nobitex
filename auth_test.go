@@ -91,7 +91,7 @@ func verifySignature(s sent) error {
 	if err != nil || time.Since(time.Unix(unix, 0)).Abs() > 30*time.Second {
 		return fmt.Errorf("timestamp %q", timestamp)
 	}
-	if !ed25519.Verify(public, []byte(timestamp+s.Method+s.Target+s.Body), signature) {
+	if !ed25519.Verify(public, []byte(timestamp+s.Method+s.uri+s.Body), signature) {
 		return errors.New("bad signature")
 	}
 	return nil

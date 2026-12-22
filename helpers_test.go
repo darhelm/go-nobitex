@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -68,27 +69,53 @@ func newTestClient(t testing.TB, opts Options) *Client {
 type sent struct {
 	Method, Target, Body string
 	Header               http.Header
+	uri                  string // Target with the path of the recorder
 }
 
-// recorder is a local server that keeps the requests it gets.
+// recorder answers requests below its own URL and keeps them. All recorders share
+// one server, so that the tests do not use up the ports of the machine.
 type recorder struct {
-	*httptest.Server
+	URL  string
 	mu   sync.Mutex
 	reqs []sent
 }
 
+var shared struct {
+	sync.Mutex
+	server   *httptest.Server
+	handlers map[string]http.Handler // by the first element of the path
+}
+
+func serveShared(w http.ResponseWriter, r *http.Request) {
+	name, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	shared.Lock()
+	handler := shared.handlers[name]
+	shared.Unlock()
+	if handler == nil {
+		handler = http.NotFoundHandler()
+	}
+	handler.ServeHTTP(w, r)
+}
+
 func newRecorder(t testing.TB, handler func(w http.ResponseWriter, r *http.Request, n int)) *recorder {
 	t.Helper()
-	rec := &recorder{}
-	rec.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	shared.Lock()
+	defer shared.Unlock()
+	if shared.server == nil {
+		shared.handlers = map[string]http.Handler{}
+		shared.server = httptest.NewServer(http.HandlerFunc(serveShared)) // runs until the test binary ends
+	}
+	name := fmt.Sprintf("server-%d", len(shared.handlers)+1)
+	prefix := "/" + name
+	rec := &recorder{URL: shared.server.URL + prefix}
+	shared.handlers[name] = http.StripPrefix(prefix, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		rec.mu.Lock()
-		rec.reqs = append(rec.reqs, sent{r.Method, r.RequestURI, string(body), r.Header.Clone()})
+		rec.reqs = append(rec.reqs, sent{r.Method, strings.TrimPrefix(r.RequestURI, prefix), string(body), r.Header.Clone(), r.RequestURI})
 		n := len(rec.reqs)
 		rec.mu.Unlock()
 		handler(w, r, n)
 	}))
-	t.Cleanup(rec.Close)
 	return rec
 }
 

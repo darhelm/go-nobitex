@@ -93,8 +93,6 @@ func TestRetryAfterValues(t *testing.T) {
 }
 
 func TestErrorHidesSecrets(t *testing.T) {
-	srv := replies(t, 200, "")
-	srv.Close()
 	r := writeRequest
 	r.query = url.Values{"q": {"signed-query"}}
 	for name, opts := range map[string]Options{
@@ -102,7 +100,7 @@ func TestErrorHidesSecrets(t *testing.T) {
 		"token":   {Token: "secret-token"},
 		"login":   {Username: "user@example.com", Password: "hunter2", TOTPSecret: rfcSecret},
 	} {
-		opts.BaseURL = srv.URL
+		opts.BaseURL = "http://127.0.0.1:1" // refuses connections
 		_, err := newTestClient(t, opts).do(t.Context(), r)
 		if err == nil {
 			t.Fatalf("%s: want a dial error", name)
