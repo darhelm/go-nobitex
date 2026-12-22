@@ -124,7 +124,7 @@ Types of the removed `types` package:
 | `GetUserTradesParams` | `TradesQuery` |
 | `UserTrades`, `UserTradeResponse` | `TradePage` and `MyTrade` |
 
-Go 1.25 or later is required.
+Go 1.26 or later is required.
 
 ### Added
 

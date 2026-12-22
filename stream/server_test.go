@@ -50,7 +50,7 @@ type server struct {
 	*httptest.Server
 	t testing.TB
 
-	// Hooks return a reply without its id, or "" for the usual reply.
+	// Hooks return a reply without its id, "" for the usual reply, or hangUp.
 	onConnect   func(n int, token string) string
 	onSubscribe func(channel string) string
 	onRefresh   func(token string) string
@@ -61,6 +61,8 @@ type server struct {
 	commands []command
 	events   chan string // "connect", "subscribe <channel>", "pong", ...
 }
+
+const hangUp = "hang up" // the server closes the connection instead of answering
 
 type serverConn struct {
 	*websocket.Conn
@@ -105,7 +107,9 @@ func (s *server) serve(w http.ResponseWriter, r *http.Request) {
 	for {
 		_, data, err := conn.ReadMessage()
 		if err != nil {
-			s.events <- "closed"
+			if websocket.IsCloseError(err, websocket.CloseNormalClosure) {
+				s.events <- "goodbye"
+			}
 			return
 		}
 		for line := range strings.Lines(string(data)) {
@@ -159,7 +163,11 @@ func (s *server) answer(c *serverConn, n int, cmd command) {
 		}
 		hook(custom, `"refresh":{"client":"c","version":"6.9.3 OSS","expires":true,"ttl":1200}`)
 	}
-	c.send(fmt.Sprintf(`{"id":%d,%s}`, cmd.ID, reply))
+	if reply == hangUp {
+		_ = c.Close()
+	} else {
+		c.send(fmt.Sprintf(`{"id":%d,%s}`, cmd.ID, reply))
+	}
 	s.events <- event
 }
 

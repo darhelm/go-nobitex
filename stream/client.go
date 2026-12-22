@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -24,15 +23,7 @@ const (
 	TestnetURL = "wss://testnetws.nobitex.ir/connection/websocket"
 )
 
-const (
-	handshakeTimeout = 10 * time.Second
-	replyTimeout     = 5 * time.Second
-	writeTimeout     = 5 * time.Second
-
-	// refreshRetry is a bit longer than the time after which the library repeats a
-	// token refresh that the server refused, 10 seconds or 15 after a timeout.
-	refreshRetry = 20 * time.Second
-)
+const handshakeTimeout = 10 * time.Second // the default of the library is 1 second
 
 var (
 	// ErrClosed is returned by calls on a closed Client.
@@ -64,9 +55,9 @@ type Options struct {
 	OnDisconnect func(*DisconnectError)
 
 	// OnError receives failed reconnection attempts and token refreshes, and a
-	// *ChannelError for a rejected subscription, an unreadable message or lost
-	// messages. If the server refuses a subscription only for the moment, the
-	// client tries again without a report.
+	// *ChannelError for a refused subscription, an unreadable message or lost
+	// messages. Unless a ChannelError is Final, the client goes on by itself.
+	// Before it gives up as a whole, it calls OnDisconnect with a Final error.
 	OnError func(error)
 }
 
@@ -113,21 +104,14 @@ func (e *ChannelError) Unwrap() error { return e.Err }
 type Client struct {
 	opts   Options
 	conn   *centrifuge.Client
-	ctx    context.Context // ends when the client is closed
+	ctx    context.Context // ends when Close has said goodbye to the server
 	cancel context.CancelFunc
 
 	started   atomic.Bool // Connect was called
 	connected atomic.Bool // was ever connected
+	closed    atomic.Bool
+	dialed    atomic.Bool // the last connection attempt has no outcome yet
 	ready     chan error  // the outcome of the first connection attempt
-
-	connectErr string // why the first attempt failed, only used by onLog
-
-	callbacks   sync.Mutex // held while a function of the user runs
-	subscribing sync.Mutex // see Close
-
-	mu        sync.Mutex
-	sockets   map[*socket]struct{} // open TCP connections
-	refreshed time.Time            // when the token of a live connection was last replaced
 }
 
 // Format implements fmt.Formatter. It shows the server address only.
@@ -148,27 +132,19 @@ func New(opts Options) (*Client, error) {
 		return nil, errors.New("nobitex: the stream URL must be a ws or wss URL without user, query and fragment")
 	}
 
-	c := &Client{opts: opts, ready: make(chan error, 1), sockets: map[*socket]struct{}{}}
+	c := &Client{opts: opts, ready: make(chan error, 1)}
 	c.ctx, c.cancel = context.WithCancel(context.Background())
 	config := centrifuge.Config{
 		Name:             "go-nobitex",
 		Header:           http.Header{"User-Agent": {"TraderBot/go-nobitex-" + nobitex.Version()}},
 		NetDialContext:   c.dial,
-		ReadTimeout:      replyTimeout,
-		WriteTimeout:     writeTimeout,
 		HandshakeTimeout: handshakeTimeout,
-
-		// The log is used instead of OnError, because with OnError the library
-		// (v0.12.1) locks up when a token refresh fails with a temporary error.
-		// The OnError of a subscription has the same fault.
-		LogLevel:   centrifuge.LogLevelDebug,
-		LogHandler: c.onLog,
 	}
 	if opts.DialContext != nil {
 		config.Proxy = func(*http.Request) (*url.URL, error) { return nil, nil }
 	}
 	if opts.API != nil {
-		config.GetToken = func(centrifuge.ConnectionTokenEvent) (string, error) { return c.token() }
+		config.GetToken = func(centrifuge.ConnectionTokenEvent) (string, error) { return opts.API.WebSocketToken(c.ctx) }
 	}
 	c.conn = centrifuge.NewJsonClient(opts.URL, config)
 	c.conn.OnConnected(func(centrifuge.ConnectedEvent) { c.onConnected() })
@@ -180,6 +156,7 @@ func New(opts Options) (*Client, error) {
 	c.conn.OnDisconnected(func(e centrifuge.DisconnectedEvent) {
 		c.onDisconnected(&DisconnectError{Code: e.Code, Reason: e.Reason, Final: true})
 	})
+	c.conn.OnError(func(e centrifuge.ErrorEvent) { c.onError(e.Error) })
 	return c, nil
 }
 
@@ -187,17 +164,13 @@ func New(opts Options) (*Client, error) {
 // fails or ctx ends, it closes the Client and returns the error. Later the Client
 // reconnects by itself, whatever happens to ctx. Connect can be called once.
 func (c *Client) Connect(ctx context.Context) error {
-	if c.closed() {
+	if c.closed.Load() {
 		return ErrClosed
 	}
 	if c.started.Swap(true) {
 		return errors.New("nobitex: Connect was already called")
 	}
-	go func() {
-		if err := c.conn.Connect(); err != nil {
-			c.fail(err)
-		}
-	}()
+	go func() { _ = c.conn.Connect() }() // errors reach onError
 
 	var err error
 	select {
@@ -218,47 +191,18 @@ func (c *Client) Connect(ctx context.Context) error {
 // returns, but one that is already running may still finish. Close can be called
 // more than once.
 func (c *Client) Close() {
-	c.mu.Lock()
-	first := !c.closed()
-	c.cancel()
-	c.mu.Unlock()
-	if !first {
-		return
-	}
+	c.closed.Store(true)
 	disconnected := make(chan struct{})
 	go func() {
-		// The library (v0.12.1) reads its connection without a lock when it
-		// subscribes, so this must not happen at the same time. The same race
-		// remains when a connection drops while the library subscribes or answers a
-		// ping. It does no harm: the write fails, and the client reconnects.
-		c.subscribing.Lock()
 		_ = c.conn.Disconnect() // says goodbye to the server
-		c.subscribing.Unlock()
 		close(disconnected)
-		c.closeSockets()
-
-		// conn.Close waits for a running handler while it holds a lock that
-		// Unsubscribe needs, so wait here until the handler ends. No other starts.
-		c.callbacks.Lock()
-		c.callbacks.Unlock()
-		c.conn.Close()
+		c.conn.Close() // waits for a running handler, which may be our caller
 	}()
 	select {
 	case <-disconnected:
 	case <-time.After(time.Second):
-		c.closeSockets()
 	}
-}
-
-func (c *Client) closed() bool { return c.ctx.Err() != nil }
-
-// call runs a function of the user, unless the client is closed.
-func (c *Client) call(fn func()) {
-	c.callbacks.Lock()
-	defer c.callbacks.Unlock()
-	if !c.closed() {
-		fn()
-	}
+	c.cancel()
 }
 
 // fail ends the first connection attempt.
@@ -269,115 +213,88 @@ func (c *Client) fail(err error) {
 	}
 }
 
+// The library calls the functions below one after the other, and never while a
+// message is handled. dial calls onError only when nothing else can run.
+
 func (c *Client) onConnected() {
+	if c.closed.Load() {
+		return
+	}
+	c.dialed.Store(false)
 	if !c.connected.Swap(true) {
 		c.fail(nil)
 	}
 	if c.opts.OnConnect != nil {
-		c.call(c.opts.OnConnect)
+		c.opts.OnConnect()
 	}
 }
 
 func (c *Client) onDisconnected(err *DisconnectError) {
+	if c.closed.Load() {
+		return
+	}
 	if !c.connected.Load() {
 		c.fail(err)
 		return
 	}
-	c.call(func() {
-		if err.Final {
-			c.Close()
-		}
-		if c.opts.OnDisconnect != nil {
-			c.opts.OnDisconnect(err)
-		}
-	})
+	if err.Final {
+		c.Close()
+	}
+	if c.opts.OnDisconnect != nil {
+		c.opts.OnDisconnect(err)
+	}
 }
 
+// onError gets the errors of connection attempts and token refreshes.
 func (c *Client) onError(err error) {
-	if c.opts.OnError != nil {
-		c.call(func() { c.opts.OnError(err) })
+	if c.closed.Load() || isFinal(err) { // onDisconnected follows a final error
+		return
 	}
-}
-
-func (c *Client) onLog(e centrifuge.LogEntry) {
-	switch e.Message {
-	case "error creating new transport", "error sending connect frame", "connect error":
-		if c.connected.Load() {
-			c.onError(fmt.Errorf("nobitex: reconnecting to the stream: %s", e.Fields["error"]))
-		} else if e.Message == "connect error" { // conn.Connect returns the others
-			c.connectErr = e.Fields["error"]
-		}
-	case "reconnect with delay":
-		// The library tries again after a temporary error, but Connect should not.
-		// After other errors it calls OnDisconnected.
-		if !c.connected.Load() && c.connectErr != "" {
-			c.fail(errors.New(c.connectErr))
-		}
+	c.dialed.Store(false)
+	action := "reconnecting to the stream"
+	if errors.As(err, new(centrifuge.RefreshError)) {
+		action = "refreshing the stream token"
 	}
-}
-
-func (c *Client) setRefreshed(t time.Time) (last time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	last, c.refreshed = c.refreshed, t
-	return last
-}
-
-// token is called by the library before connecting, and before a token expires.
-func (c *Client) token() (string, error) {
-	if c.conn.State() == centrifuge.StateConnected {
-		// The library does not tell when the server refuses a new token for the
-		// moment. It only asks for another one soon. Tokens are valid for 20 minutes.
-		if time.Since(c.setRefreshed(time.Now())) < refreshRetry {
-			c.onError(errors.New("nobitex: the server did not accept the new stream token, trying again"))
-		}
-	}
-	token, err := c.opts.API.WebSocketToken(c.ctx)
-	if err == nil {
-		return token, nil
-	}
-	c.setRefreshed(time.Time{}) // this failure is reported below
+	err = errors.Unwrap(err) // the library adds a prefix of its own
 	if !c.connected.Load() {
 		c.fail(err)
-		return "", err
+		return
 	}
-	c.onError(err)
-	if c.conn.State() != centrifuge.StateConnected {
-		c.closeSockets() // the library forgets the connection it has just opened
-	}
+	c.report(fmt.Errorf("nobitex: %s: %w", action, err))
+
 	var apiErr *nobitex.APIError
-	if errors.Is(err, nobitex.ErrUnauthorized) || errors.Is(err, nobitex.ErrNoCredentials) ||
-		errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden {
+	if errors.Is(err, nobitex.ErrUnauthorized) || errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden {
 		// Do not repeat this: Nobitex blocks addresses that send bad credentials.
-		return "", centrifuge.ErrUnauthorized
+		c.onDisconnected(&DisconnectError{Code: 1, Reason: "unauthorized", Final: true})
 	}
-	return "", err
 }
 
-// socket is a TCP connection that Close can find. Without it, a connection that
-// is still being set up would outlive the Client.
-type socket struct {
-	net.Conn
-	client *Client
-}
-
-func (s *socket) Close() error {
-	s.client.mu.Lock()
-	delete(s.client.sockets, s)
-	s.client.mu.Unlock()
-	return s.Conn.Close()
-}
-
-func (c *Client) closeSockets() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for s := range c.sockets {
-		_ = s.Conn.Close()
+func (c *Client) report(err error) {
+	if c.opts.OnError != nil && !c.closed.Load() {
+		c.opts.OnError(err)
 	}
-	clear(c.sockets)
 }
 
+// isFinal reports whether err is a refusal of the server after which the library
+// gives up. It then reports the same refusal as the reason of the end.
+func isFinal(err error) bool {
+	const tokenExpired = 109
+	var refusal *centrifuge.Error
+	return errors.As(err, &refusal) && !refusal.Temporary && refusal.Code != tokenExpired
+}
+
+// dial opens a TCP connection that ends with c.ctx, also if the server never
+// answers on it.
 func (c *Client) dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	if c.dialed.Swap(true) {
+		// The library tries again without a report.
+		err := centrifuge.ConnectError{Err: errors.New("the server closed the connection before it was ready")}
+		c.onError(err)
+		if !c.connected.Load() {
+			return nil, err
+		}
+		c.dialed.Store(true)
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(c.ctx, cancel)()
@@ -390,13 +307,15 @@ func (c *Client) dial(ctx context.Context, network, addr string) (net.Conn, erro
 	if err != nil {
 		return nil, err
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed() {
-		_ = conn.Close()
-		return nil, ErrClosed
-	}
-	s := &socket{conn, c}
-	c.sockets[s] = struct{}{}
-	return s, nil
+	return &socket{conn, context.AfterFunc(c.ctx, func() { _ = conn.Close() })}, nil
+}
+
+type socket struct {
+	net.Conn
+	forget func() bool // so that the Client does not keep the connection
+}
+
+func (s *socket) Close() error {
+	s.forget()
+	return s.Conn.Close()
 }

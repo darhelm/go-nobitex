@@ -81,7 +81,7 @@ func subscribe[W, T any](c *Client, channel string, handler func(T), convert fun
 	if handler == nil {
 		return nil, errors.New("nobitex: the handler is nil")
 	}
-	if c.closed() {
+	if c.closed.Load() {
 		return nil, ErrClosed
 	}
 	sub, err := c.conn.NewSubscription(channel)
@@ -91,7 +91,7 @@ func subscribe[W, T any](c *Client, channel string, handler func(T), convert fun
 	s := &Subscription{client: c, channel: channel, sub: sub}
 	report := func(e *ChannelError) {
 		e.Channel = channel
-		c.onError(e)
+		c.report(e)
 	}
 
 	sub.OnPublication(func(e centrifuge.PublicationEvent) {
@@ -100,11 +100,9 @@ func subscribe[W, T any](c *Client, channel string, handler func(T), convert fun
 			report(&ChannelError{Data: e.Data, Err: fmt.Errorf("the message cannot be read: %w", err)})
 			return
 		}
-		c.call(func() {
-			if !s.ended.Load() {
-				handler(value)
-			}
-		})
+		if !s.ended.Load() && !c.closed.Load() {
+			handler(value)
+		}
 	})
 	again := false
 	sub.OnSubscribed(func(e centrifuge.SubscribedEvent) {
@@ -113,16 +111,25 @@ func subscribe[W, T any](c *Client, channel string, handler func(T), convert fun
 		}
 		again = true
 	})
+	sub.OnError(func(e centrifuge.SubscriptionErrorEvent) {
+		if isFinal(e.Error) {
+			return // OnUnsubscribed follows
+		}
+		channelErr := &ChannelError{Err: errors.Unwrap(e.Error)}
+		var refusal *centrifuge.Error
+		if errors.As(e.Error, &refusal) {
+			channelErr.Code = refusal.Code
+		}
+		report(channelErr)
+	})
 	sub.OnUnsubscribed(func(e centrifuge.UnsubscribedEvent) {
-		if s.ended.Swap(true) || c.closed() {
-			return
+		if s.ended.Swap(true) {
+			return // by Unsubscribe
 		}
 		_ = c.conn.RemoveSubscription(sub)
 		report(&ChannelError{Code: e.Code, Final: true, Err: errors.New(e.Reason)})
 	})
-	c.subscribing.Lock()
-	defer c.subscribing.Unlock()
-	if c.closed() || sub.Subscribe() != nil {
+	if sub.Subscribe() != nil {
 		return nil, ErrClosed
 	}
 	return s, nil

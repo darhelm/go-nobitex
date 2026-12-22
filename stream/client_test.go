@@ -5,10 +5,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"runtime"
 	"slices"
 	"strings"
@@ -17,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/centrifugal/centrifuge-go"
 	"github.com/gorilla/websocket"
 
 	nobitex "github.com/darhelm/go-nobitex"
@@ -148,8 +152,10 @@ func TestFailedReconnectsAreReported(t *testing.T) {
 	connect(t, c)
 	refuse.Store(true)
 	_ = s.last().Close()
-	if err := receive(t, failures); !strings.Contains(err.Error(), "no route") {
-		t.Errorf("err = %v", err)
+	for range 2 {
+		if err := receive(t, failures); !strings.Contains(err.Error(), "no route") {
+			t.Errorf("err = %v", err)
+		}
 	}
 	s.expect("connect")
 	refuse.Store(false)
@@ -182,11 +188,12 @@ func TestConnectFailures(t *testing.T) {
 func TestFirstAttemptIsNotRepeated(t *testing.T) {
 	for reply, want := range map[string]uint32{
 		`"error":{"code":100,"message":"internal server error","temporary":true}`: 0,
+		`"error":{"code":109,"message":"internal server error: token expired"}`:   0,
 		`"error":{"code":103,"message":"permission denied"}`:                      103,
 	} {
 		s := newServer(t)
 		s.onConnect = func(int, string) string { return reply }
-		c := newTestClient(t, Options{URL: s.url(), OnError: func(err error) { t.Errorf("OnError: %v", err) }})
+		c := newTestClient(t, Options{URL: s.url(), API: newAPI(t, nil), OnError: func(err error) { t.Errorf("OnError: %v", err) }})
 		done := make(chan error, 1)
 		go func() { done <- c.Connect(context.Background()) }()
 		err := receive(t, done)
@@ -200,10 +207,70 @@ func TestFirstAttemptIsNotRepeated(t *testing.T) {
 	}
 }
 
-// The client learns about failed attempts from the log of the library, by the
-// exact texts. TestFailedReconnectsAreReported covers the third one, and
-// TestFirstAttemptIsNotRepeated a fourth.
-func TestFailedReconnectsAreFoundInTheLog(t *testing.T) {
+func TestConnectionThatEndsBeforeItIsReady(t *testing.T) {
+	t.Run("first attempt", func(t *testing.T) {
+		s := newServer(t)
+		s.onConnect = func(int, string) string { return hangUp }
+		var dials atomic.Int32
+		c := newTestClient(t, Options{URL: s.url(), DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			dials.Add(1)
+			return dialLoopback(ctx, network, addr)
+		}})
+		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+		defer cancel()
+		if err := c.Connect(ctx); err == nil || !strings.Contains(err.Error(), "the server closed the connection") {
+			t.Errorf("err = %v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
+		if n := dials.Load(); n != 1 {
+			t.Errorf("%d connections, want 1", n)
+		}
+	})
+	t.Run("reconnect", func(t *testing.T) {
+		s := newServer(t)
+		s.onConnect = func(n int, _ string) string {
+			if n == 2 || n == 3 {
+				return hangUp
+			}
+			return ""
+		}
+		failures, connects := make(chan error, 10), make(chan bool, 10)
+		c := newTestClient(t, Options{URL: s.url(), OnError: func(err error) { failures <- err }, OnConnect: func() { connects <- true }})
+		connect(t, c)
+		receive(t, connects)
+		_ = s.last().Close()
+		receive(t, connects)
+		if len(failures) != 2 {
+			t.Fatalf("%d reports, want 2", len(failures))
+		}
+		if err := <-failures; !strings.Contains(err.Error(), "the server closed the connection") {
+			t.Errorf("err = %v", err)
+		}
+	})
+}
+
+func TestRefusedReconnectIsReportedOnce(t *testing.T) {
+	s := newServer(t)
+	s.onConnect = func(n int, _ string) string {
+		if n == 2 {
+			return `"error":{"code":103,"message":"permission denied"}`
+		}
+		return ""
+	}
+	lost := make(chan *DisconnectError, 10)
+	c := newTestClient(t, Options{URL: s.url(),
+		OnError:      func(err error) { t.Errorf("OnError: %v", err) },
+		OnDisconnect: func(e *DisconnectError) { lost <- e },
+	})
+	connect(t, c)
+	_ = s.last().Close()
+	receive(t, lost)
+	if e := receive(t, lost); !e.Final || e.Code != 103 || e.Reason != "permission denied" {
+		t.Errorf("got %+v", e)
+	}
+}
+
+func TestFailedReconnects(t *testing.T) {
 	t.Run("connect error", func(t *testing.T) {
 		s := newServer(t)
 		s.onConnect = func(n int, _ string) string {
@@ -216,7 +283,8 @@ func TestFailedReconnectsAreFoundInTheLog(t *testing.T) {
 		c := newTestClient(t, Options{URL: s.url(), OnError: func(err error) { failures <- err }})
 		connect(t, c)
 		_ = s.last().Close()
-		if err := receive(t, failures); !strings.Contains(err.Error(), "internal server error") {
+		var refusal *centrifuge.Error
+		if err := receive(t, failures); !errors.As(err, &refusal) || refusal.Code != 100 || err.Error() != "nobitex: reconnecting to the stream: "+refusal.Error() {
 			t.Errorf("err = %v", err)
 		}
 	})
@@ -235,10 +303,30 @@ func TestFailedReconnectsAreFoundInTheLog(t *testing.T) {
 		connect(t, c)
 		broken.Store(true)
 		_ = s.last().Close()
-		if err := receive(t, failures); !strings.Contains(err.Error(), "reconnecting to the stream: EOF") {
+		if err := receive(t, failures); !strings.Contains(err.Error(), "reconnecting to the stream: client disconnected") {
 			t.Errorf("err = %v", err)
 		}
 	})
+}
+
+func TestOwnDialerIgnoresTheProxy(t *testing.T) {
+	// The proxy variables are read once per process, so this needs a new one.
+	if os.Getenv("HTTP_PROXY") != "http://proxy.invalid:3128" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestOwnDialerIgnoresTheProxy$", "-test.v")
+		cmd.Env = append(os.Environ(), "HTTP_PROXY=http://proxy.invalid:3128", "NO_PROXY=")
+		if out, err := cmd.CombinedOutput(); err != nil || !bytes.Contains(out, []byte("--- PASS")) {
+			t.Errorf("%v\n%s", err, out)
+		}
+		return
+	}
+	var dialed string
+	c := newTestClient(t, Options{URL: "ws://stream.invalid", DialContext: func(_ context.Context, _, addr string) (net.Conn, error) {
+		dialed = addr
+		return nil, errors.New("no route")
+	}})
+	if err := c.Connect(t.Context()); err == nil || dialed != "stream.invalid:80" {
+		t.Errorf("dialed %q, err = %v", dialed, err)
+	}
 }
 
 func TestCloseDuringTheHandshake(t *testing.T) {
@@ -260,6 +348,91 @@ func TestCloseDuringTheHandshake(t *testing.T) {
 	if err := receive(t, done); !errors.Is(err, ErrClosed) || time.Since(start) > 2*time.Second {
 		t.Errorf("err = %v after %v", err, time.Since(start))
 	}
+	// The TCP connection ends as well.
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := io.Copy(io.Discard, conn); err != nil {
+		t.Errorf("the connection is still open: %v", err)
+	}
+}
+
+func TestCloseEndsWhatIsStillRunning(t *testing.T) {
+	ended := make(chan bool, 1)
+	wait := func(ctx context.Context) error { <-ctx.Done(); ended <- true; return ctx.Err() }
+	dialing := make(chan bool, 1)
+	requested := make(chan bool, 1)
+	slow := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		requested <- true
+		_ = wait(r.Context())
+	}))
+	defer slow.Close()
+	api, err := nobitex.NewClient(nobitex.Options{BaseURL: slow.URL, Token: "secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tt := range map[string]struct {
+		opts    Options
+		started chan bool
+	}{
+		"dial": {Options{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			dialing <- true
+			return nil, wait(ctx)
+		}}, dialing},
+		"token": {Options{API: api}, requested},
+	} {
+		c := newTestClient(t, tt.opts)
+		done := make(chan error, 1)
+		go func() { done <- c.Connect(context.Background()) }()
+		receive(t, tt.started)
+		c.Close()
+		receive(t, ended)
+		if err := receive(t, done); !errors.Is(err, ErrClosed) {
+			t.Errorf("%s: err = %v, want ErrClosed", name, err)
+		}
+	}
+}
+
+func TestCloseWithABlockedConnection(t *testing.T) {
+	s := newServer(t)
+	var broken atomic.Bool
+	closed := make(chan struct{})
+	c := newTestClient(t, Options{URL: s.url(), DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dialLoopback(ctx, network, addr)
+		return &testConn{Conn: conn, onClose: sync.OnceFunc(func() { close(closed) }), broken: &broken, blocks: closed}, err
+	}})
+	connect(t, c)
+	broken.Store(true) // from now on, writes do not return before the connection is closed
+	start := time.Now()
+	c.Close()
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("Close took %v", d)
+	}
+	receive(t, closed)
+}
+
+func TestClosedConnectionsAreForgotten(t *testing.T) {
+	freed := make(chan bool, 1)
+	c := newTestClient(t, Options{DialContext: func(context.Context, string, string) (net.Conn, error) {
+		conn, other := net.Pipe()
+		_ = other.Close()
+		big := &testConn{Conn: conn, onClose: func() {}}
+		runtime.AddCleanup(big, func(freed chan bool) { freed <- true }, freed)
+		return big, nil
+	}})
+	conn, err := c.dial(t.Context(), "tcp", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	conn = nil
+	for range 100 {
+		runtime.GC()
+		if len(freed) == 1 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	runtime.KeepAlive(c)
+	t.Error("the client keeps a closed connection")
 }
 
 func TestConnectHonoursTheContext(t *testing.T) {
@@ -321,14 +494,14 @@ func TestExpiredTokenIsReplacedOnReconnect(t *testing.T) {
 	}
 }
 
-func TestTemporaryRefreshErrorDoesNotBlock(t *testing.T) {
-	// centrifuge-go v0.12.1 locks up here if its OnError is used.
+func TestRefusedRefreshIsReported(t *testing.T) {
 	s := newServer(t)
 	s.onConnect = func(int, string) string {
 		return `"connect":{"client":"c","version":"6.9.3 OSS","expires":true,"ttl":1,"ping":25,"pong":true}`
 	}
 	s.onRefresh = func(string) string { return `"error":{"code":100,"message":"internal server error","temporary":true}` }
-	c := newTestClient(t, Options{URL: s.url(), API: newAPI(t, nil), OnError: func(error) {}})
+	failures := make(chan error, 10)
+	c := newTestClient(t, Options{URL: s.url(), API: newAPI(t, nil), OnError: func(err error) { failures <- err }})
 	out := make(chan any, 1)
 	sub, err := channelTests[0].subscribe(c, out)
 	if err != nil {
@@ -336,10 +509,59 @@ func TestTemporaryRefreshErrorDoesNotBlock(t *testing.T) {
 	}
 	connect(t, c)
 	s.expect("refresh token-2")
+	var refusal *centrifuge.Error
+	if err := receive(t, failures); !errors.As(err, &refusal) || refusal.Code != 100 || err.Error() != "nobitex: refreshing the stream token: "+refusal.Error() {
+		t.Errorf("err = %v", err)
+	}
 	s.last().send(push(sub.Channel(), bookData, 101))
 	receive(t, out)
 	s.last().send("{}")
 	s.expect("pong")
+	if len(failures) != 0 {
+		t.Errorf("reported twice: %v", <-failures)
+	}
+}
+
+func TestErrorsWaitForTheHandler(t *testing.T) {
+	s := newServer(t)
+	s.onConnect = func(int, string) string {
+		return `"connect":{"client":"c","version":"6.9.3 OSS","expires":true,"ttl":1,"ping":25,"pong":true}`
+	}
+	running := false // not guarded, for the race detector
+	started, failures := make(chan bool), make(chan error, 1)
+	refused := make(chan bool, 1)
+	c := newTestClient(t, Options{URL: s.url(),
+		API: newAPI(t, func(n int) int {
+			if n == 1 {
+				return 200
+			}
+			refused <- true
+			return 401
+		}),
+		OnError: func(err error) {
+			if running {
+				t.Error("OnError ran while a message was handled")
+			}
+			failures <- err
+		},
+	})
+	sub, err := c.SubscribeOrderBook("BTCUSDT", func(nobitex.OrderBook) {
+		running = true
+		close(started)
+		<-refused
+		time.Sleep(20 * time.Millisecond)
+		running = false
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	connect(t, c)
+	s.expect("subscribe " + sub.Channel())
+	s.last().send(push(sub.Channel(), bookData, 101))
+	receive(t, started)
+	if err := receive(t, failures); !errors.Is(err, nobitex.ErrUnauthorized) || !strings.HasPrefix(err.Error(), "nobitex: refreshing the stream token: ") {
+		t.Errorf("err = %v", err)
+	}
 }
 
 func TestTokenErrors(t *testing.T) {
@@ -407,27 +629,6 @@ func TestTokenErrors(t *testing.T) {
 	}
 }
 
-func TestRefusedRefreshIsReported(t *testing.T) {
-	failures := make(chan error, 10)
-	s := newServer(t)
-	c := newTestClient(t, Options{URL: s.url(), API: newAPI(t, nil), OnError: func(err error) { failures <- err }})
-	connect(t, c)
-	// The library asks for a token when the old one ends, and again 10 seconds
-	// later only if the server refused the new one.
-	for want := range 2 {
-		if _, err := c.token(); err != nil || len(failures) != want {
-			t.Errorf("call %d: err = %v, %d reports", want+1, err, len(failures))
-		}
-	}
-	if err := receive(t, failures); !strings.Contains(err.Error(), "did not accept") {
-		t.Errorf("err = %v", err)
-	}
-	c.setRefreshed(time.Now().Add(-20 * time.Minute))
-	if _, err := c.token(); err != nil || len(failures) != 0 {
-		t.Errorf("a normal refresh: err = %v, %d reports", err, len(failures))
-	}
-}
-
 func TestFailedTokenRequestClosesItsConnection(t *testing.T) {
 	s := newServer(t)
 	s.onConnect = func(n int, token string) string {
@@ -469,7 +670,9 @@ func TestFailedTokenRequestClosesItsConnection(t *testing.T) {
 type testConn struct {
 	net.Conn
 	onClose func()
-	broken  *atomic.Bool // fail writes after the first answer of the server
+	broken  *atomic.Bool  // fail writes after the first answer of the server
+	blocks  chan struct{} // if set, writes wait for this before they fail
+	slow    *atomic.Bool  // delay writes
 	read    atomic.Bool
 }
 
@@ -479,7 +682,13 @@ func (c *testConn) Read(p []byte) (int, error) { c.read.Store(true); return c.Co
 
 func (c *testConn) Write(p []byte) (int, error) {
 	if c.broken != nil && c.broken.Load() && c.read.Load() {
+		if c.blocks != nil {
+			<-c.blocks
+		}
 		return 0, errors.New("broken pipe")
+	}
+	if c.slow != nil && c.slow.Load() {
+		time.Sleep(30 * time.Millisecond)
 	}
 	return c.Conn.Write(p)
 }
@@ -550,20 +759,99 @@ func TestHandlersRunInOrderAndOneAtATime(t *testing.T) {
 func TestCloseInsideHandler(t *testing.T) {
 	s := newServer(t)
 	c := newTestClient(t, Options{URL: s.url()})
-	closed := make(chan bool, 1)
-	sub, err := c.SubscribeOrderBook("BTCUSDT", func(nobitex.OrderBook) { c.Close(); closed <- true })
+	closed := make(chan time.Duration, 1)
+	sub, err := c.SubscribeOrderBook("BTCUSDT", func(nobitex.OrderBook) {
+		start := time.Now()
+		c.Close()
+		closed <- time.Since(start)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	connect(t, c)
 	s.expect("subscribe " + sub.Channel())
 	s.last().send(push(sub.Channel(), bookData, 101))
-	receive(t, closed)
-	s.expect("closed")
+	if d := receive(t, closed); d > 500*time.Millisecond {
+		t.Errorf("Close took %v", d)
+	}
+	s.expect("goodbye")
+}
+
+func TestCloseDoesNotWaitForAHandler(t *testing.T) {
+	s := newServer(t)
+	var slow atomic.Bool
+	c := newTestClient(t, Options{URL: s.url(), DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dialLoopback(ctx, network, addr)
+		return &testConn{Conn: conn, onClose: func() {}, slow: &slow}, err
+	}})
+	started, finish := make(chan bool), make(chan bool)
+	defer close(finish)
+	sub, err := c.SubscribeOrderBook("BTCUSDT", func(nobitex.OrderBook) { close(started); <-finish })
+	if err != nil {
+		t.Fatal(err)
+	}
+	connect(t, c)
+	s.expect("subscribe " + sub.Channel())
+	s.last().send(push(sub.Channel(), bookData, 101))
+	receive(t, started)
+	slow.Store(true) // Close waits for the goodbye, but not for the handler
+	start := time.Now()
+	c.Close()
+	if d := time.Since(start); d > 500*time.Millisecond {
+		t.Errorf("Close took %v", d)
+	}
+	s.expect("goodbye")
+}
+
+func TestSubscribeOnAClosedClient(t *testing.T) {
+	closing := newTestClient(t, Options{})
+	closing.closed.Store(true) // the library follows a moment later
+	ended := newTestClient(t, Options{})
+	ended.conn.Close() // Close was called after the first check
+	for name, c := range map[string]*Client{"closing": closing, "ended": ended} {
+		if sub, err := c.SubscribeTrades("BTCIRT", func(nobitex.Trade) {}); sub != nil || !errors.Is(err, ErrClosed) {
+			t.Errorf("%s: got %v, %v", name, sub, err)
+		}
+	}
+}
+
+func TestHandshakeTimeout(t *testing.T) {
+	var left time.Duration
+	c := newTestClient(t, Options{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		deadline, _ := ctx.Deadline()
+		left = time.Until(deadline)
+		return nil, errors.New("no route")
+	}})
+	if err := c.Connect(t.Context()); err == nil || left < 9*time.Second || left > 10*time.Second {
+		t.Errorf("err = %v with a limit of %v", err, left)
+	}
+}
+
+func TestNothingIsReportedAfterClose(t *testing.T) {
+	c := newTestClient(t, Options{
+		OnConnect:    func() { t.Error("OnConnect") },
+		OnDisconnect: func(*DisconnectError) { t.Error("OnDisconnect") },
+		OnError:      func(error) { t.Error("OnError") },
+	})
+	c.connected.Store(true)
+	c.Close()
+	// As if the events had been waiting.
+	c.onConnected()
+	c.onDisconnected(&DisconnectError{})
+	c.onError(centrifuge.TransportError{Err: errors.New("no route")})
+	c.report(&ChannelError{})
+
+	// Connect must not take such an error for its own.
+	c = newTestClient(t, Options{})
+	c.Close()
+	c.onError(centrifuge.TransportError{Err: errors.New("canceled")})
+	c.onDisconnected(&DisconnectError{})
+	if len(c.ready) != 0 {
+		t.Errorf("Connect would return %v", <-c.ready)
+	}
 }
 
 func TestUnsubscribeWhileClosing(t *testing.T) {
-	// The library locks up in both cases if it is closed before the callback ends.
 	t.Run("after a final disconnect", func(t *testing.T) {
 		s := newServer(t)
 		var sub *Subscription
@@ -680,6 +968,18 @@ func TestCloseDuringTraffic(t *testing.T) {
 	wg.Wait()
 }
 
+// streamGoroutines counts the goroutines of clients, and not those of test servers.
+// It leaves out those that wait for a reply, because they end after 5 seconds.
+func streamGoroutines() (n int) {
+	buf := make([]byte, 4<<20)
+	for stack := range strings.SplitSeq(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+		if strings.Contains(stack, "centrifugal/centrifuge-go") && !strings.Contains(stack, "sendAsyncOn") {
+			n++
+		}
+	}
+	return n
+}
+
 func TestNoGoroutineLeak(t *testing.T) {
 	s := newServer(t)
 	silent, err := net.Listen("tcp", "127.0.0.1:0")
@@ -687,7 +987,7 @@ func TestNoGoroutineLeak(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = silent.Close() }()
-	before := runtime.NumGoroutine()
+	before := streamGoroutines()
 	for range 10 {
 		c, _ := New(Options{URL: s.url(), DialContext: dialLoopback})
 		_, _ = c.SubscribeOrderBook("BTCUSDT", func(nobitex.OrderBook) {})
@@ -703,10 +1003,9 @@ func TestNoGoroutineLeak(t *testing.T) {
 		c.Close()
 	}
 	deadline := time.Now().Add(5 * time.Second)
-	for runtime.NumGoroutine() > before+2 {
+	for streamGoroutines() > before {
 		if time.Now().After(deadline) {
-			buf := make([]byte, 1<<20)
-			t.Fatalf("%d goroutines, %d before\n%s", runtime.NumGoroutine(), before, buf[:runtime.Stack(buf, true)])
+			t.Fatalf("%d goroutines, %d before", streamGoroutines(), before)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

@@ -226,7 +226,7 @@ func TestInvalidSubscriptions(t *testing.T) {
 
 func TestUnsubscribe(t *testing.T) {
 	s := newServer(t)
-	c := newTestClient(t, Options{URL: s.url()})
+	c := newTestClient(t, Options{URL: s.url(), OnError: func(err error) { t.Errorf("OnError: %v", err) }})
 	out := make(chan any, 10)
 	subscribe := channelTests[0].subscribe
 	const channel = "public:orderbook-BTCUSDT"
@@ -253,31 +253,32 @@ func TestUnsubscribe(t *testing.T) {
 	}
 }
 
-func TestUnsubscribeStopsAWaitingMessage(t *testing.T) {
-	s := newServer(t)
-	c := newTestClient(t, Options{URL: s.url()})
-	read, calls := make(chan any, 1), make(chan int, 1)
-	sub, err := subscribe(c, "public:x", func(n int) { calls <- n }, func(n int) (int, error) {
-		read <- n
-		return n, nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	connect(t, c)
-	s.expect("subscribe public:x")
-
-	c.callbacks.Lock() // as if another handler were running
-	s.last().send(push("public:x", "1", 101))
-	receive(t, read)
-	sub.Unsubscribe()
-	c.callbacks.Unlock()
-
-	s.expect("unsubscribe public:x")
-	s.last().send("{}")
-	s.expect("pong") // everything before it is handled
-	if len(calls) != 0 {
-		t.Error("the handler ran after Unsubscribe")
+func TestWaitingMessageIsDropped(t *testing.T) {
+	for name, stop := range map[string]func(*Client, *Subscription){
+		"Unsubscribe": func(_ *Client, sub *Subscription) { sub.Unsubscribe() },
+		"Close":       func(c *Client, _ *Subscription) { c.Close() },
+	} {
+		s := newServer(t)
+		c := newTestClient(t, Options{URL: s.url()})
+		read, stopped, calls := make(chan any, 1), make(chan bool), make(chan int, 1)
+		sub, err := subscribe(c, "public:x", func(n int) { calls <- n }, func(n int) (int, error) {
+			read <- n
+			<-stopped
+			return n, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		connect(t, c)
+		s.expect("subscribe public:x")
+		s.last().send(push("public:x", "1", 101))
+		receive(t, read)
+		stop(c, sub)
+		close(stopped)
+		time.Sleep(10 * time.Millisecond)
+		if len(calls) != 0 {
+			t.Errorf("the handler ran after %s", name)
+		}
 	}
 }
 
@@ -345,15 +346,45 @@ func TestRejectedSubscription(t *testing.T) {
 	}
 }
 
+func TestTemporaryRefusalIsReportedAndTriedAgain(t *testing.T) {
+	s := newServer(t)
+	attempts := 0
+	s.onSubscribe = func(string) string {
+		if attempts++; attempts == 1 {
+			return `"error":{"code":100,"message":"internal server error","temporary":true}`
+		}
+		return ""
+	}
+	failures, out := make(chan error, 10), make(chan any, 1)
+	c := newTestClient(t, Options{URL: s.url(), OnError: func(err error) { failures <- err }})
+	sub, err := channelTests[0].subscribe(c, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	connect(t, c)
+	var channelErr *ChannelError
+	if err := receive(t, failures); !errors.As(err, &channelErr) || channelErr.Final || channelErr.Code != 100 ||
+		channelErr.Channel != sub.Channel() || err.Error() != "nobitex: channel "+sub.Channel()+": 100: internal server error" {
+		t.Errorf("err = %+v", err)
+	}
+	s.expect("subscribe " + sub.Channel())
+	s.expect("subscribe " + sub.Channel())
+	s.last().send(push(sub.Channel(), bookData, 101))
+	receive(t, out)
+	if len(failures) != 0 {
+		t.Errorf("the first successful subscription was reported: %v", <-failures)
+	}
+}
+
 func TestExpiringSubscription(t *testing.T) {
-	// centrifuge-go v0.12.1 locks up here if the OnError of a subscription is used
-	// and calls Unsubscribe.
+	// Nobitex does not send this now.
 	s := newServer(t)
 	s.onSubscribe = func(string) string {
 		return `"subscribe":{"recoverable":true,"epoch":"e","offset":1,"positioned":true,"expires":true}`
 	}
 	var sub *Subscription
-	c := newTestClient(t, Options{URL: s.url(), OnError: func(error) { sub.Unsubscribe() }})
+	failures := make(chan error, 10)
+	c := newTestClient(t, Options{URL: s.url(), OnError: func(err error) { sub.Unsubscribe(); failures <- err }})
 	out := make(chan any, 100)
 	sub, err := channelTests[0].subscribe(c, out)
 	if err != nil {
@@ -365,9 +396,12 @@ func TestExpiringSubscription(t *testing.T) {
 		s.last().send(push(sub.Channel(), bookData, 2+i))
 		receive(t, out)
 	}
-	done := make(chan bool)
-	go func() { sub.Unsubscribe(); c.Close(); close(done) }()
-	receive(t, done)
+	if err := receive(t, failures); !strings.HasPrefix(err.Error(), "nobitex: channel "+sub.Channel()) {
+		t.Errorf("err = %v", err)
+	}
+	s.expect("unsubscribe " + sub.Channel())
+	s.last().send("{}")
+	s.expect("pong")
 }
 
 func TestGapWithoutRecoveryIsReported(t *testing.T) {

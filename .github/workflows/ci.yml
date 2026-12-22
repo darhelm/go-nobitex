@@ -19,7 +19,7 @@ jobs:
     timeout-minutes: 15
     strategy:
       matrix:
-        go: ["1.25.x", stable]
+        go: ["1.26.x", stable]
     env:
       GOTOOLCHAIN: local
     steps:

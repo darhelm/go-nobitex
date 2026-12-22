@@ -12,7 +12,7 @@ An unofficial Go client for the REST and WebSocket APIs of the [Nobitex](https:/
 go get github.com/darhelm/go-nobitex
 ```
 
-It needs Go 1.25 or later. To move from version 0.2, see the [changelog](CHANGELOG.md).
+It needs Go 1.26 or later. To move from version 0.2, see the [changelog](CHANGELOG.md).
 
 ## Quick start
 
@@ -162,7 +162,7 @@ which also ends the retries.
 | `DialContext` | standard dialer | Opens the TCP connection |
 | `OnConnect` | none | Called after every connection |
 | `OnDisconnect` | none | Called when a connection is lost |
-| `OnError` | none | Receives rejected subscriptions, unreadable or lost messages and failed reconnections |
+| `OnError` | none | Receives failed reconnections and token refreshes, rejected subscriptions, unreadable or lost messages |
 
 ## Error handling
 
