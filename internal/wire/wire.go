@@ -306,3 +306,27 @@ func Require(pairs ...string) error {
 	}
 	return nil
 }
+
+// OrderType converts "StopLimit" to "stop_limit", and so on. The WebSocket and
+// REST responses use the first form, requests use the second.
+func OrderType(s string) string {
+	var out strings.Builder
+	for i, r := range s {
+		if i > 0 && r >= 'A' && r <= 'Z' {
+			out.WriteByte('_')
+		}
+		out.WriteRune(r)
+	}
+	return strings.ToLower(out.String())
+}
+
+// OrderPrice is a Decimal that is "market" for market orders, which becomes "".
+type OrderPrice string
+
+func (p *OrderPrice) UnmarshalJSON(data []byte) error {
+	if string(data) == `"market"` {
+		*p = ""
+		return nil
+	}
+	return (*Decimal)(p).UnmarshalJSON(data)
+}
