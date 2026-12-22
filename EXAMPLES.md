@@ -1,151 +1,173 @@
-# Nobitex SDK Examples
+# Examples
 
-This document contains full practical usage examples for all available SDK methods.
+Each function is complete apart from its imports. `client` comes from `nobitex.NewClient`, with credentials for everything
+but market data.
 
----
+## Market data
 
-# Authentication
-
-```go
-client, err := nobitex.NewClient(nobitex.ClientOptions{
-    Username:    "user@example.com",
-    Password:    "strong-password",
-    OtpCode:     "123456",
-    Remember:    "yes",
-    UserAgent:   "MyBot/1.0",
-    AutoRefresh: true,
-})
-```
-
-# Market Information
-
-## Get Nobitex Config
+Print the last price of every open rial market:
 
 ```go
-cfg, err := client.GetNobitexConfig()
-fmt.Println(cfg.Nobitex.ActiveCurrencies)
-```
-
-## Get Tickers
-
-```go
-tickers, err := client.GetTickers(types.GetTickersParams{
-    SrcCurrency: "btc",
-    DstCurrency: "usdt",
-})
-for symbol, t := range tickers.Stats {
-    fmt.Println(symbol, t.Latest)
+func printPrices(ctx context.Context, client *nobitex.Client) error {
+	tickers, err := client.Tickers(ctx, nobitex.TickersQuery{DstCurrencies: []string{"rls"}})
+	if err != nil {
+		return err
+	}
+	for symbol, t := range tickers {
+		if !t.IsClosed {
+			fmt.Println(symbol, t.Latest, t.DayChange+"%")
+		}
+	}
+	return nil
 }
 ```
 
-## Get Order Book
+Read the daily candles of the last 30 days:
 
 ```go
-orderBook, err := client.GetOrderBook("BTCUSDT")
-fmt.Println("Best Ask:", ob.Asks[0])
-fmt.Println("Best Bid:", ob.Bids[0])
+func dailyCandles(ctx context.Context, client *nobitex.Client) ([]nobitex.Candle, error) {
+	return client.Candles(ctx, "BTCIRT", "D", nobitex.CandlesQuery{From: time.Now().AddDate(0, 0, -30)})
+}
 ```
 
-## Get Recent Trades
+Calculate with exact numbers:
 
 ```go
-recentTrades, err := client.GetRecentTrades("BTCUSDT")
-fmt.Println(recent.Trades[0])
+func levelValue(level nobitex.Level) (*big.Rat, error) {
+	price, ok1 := new(big.Rat).SetString(level.Price)
+	amount, ok2 := new(big.Rat).SetString(level.Amount)
+	if !ok1 || !ok2 {
+		return nil, fmt.Errorf("invalid level %+v", level)
+	}
+	return price.Mul(price, amount), nil
+}
 ```
 
-# Wallet Operations
+## Place an order
 
-## Get Wallets
+Set a client order ID, so that you can find the order again if the response gets lost:
 
 ```go
-balances, err := client.GetWallets(types.GetWalletParams{
-    Currencies: []string{"BTC", "USDT"},
-})
-fmt.Println(wallets.Wallets["BTC"].Balance)
+func buy(ctx context.Context, client *nobitex.Client, id string) (*nobitex.Order, error) {
+	order, err := client.PlaceOrder(ctx, nobitex.OrderRequest{
+		SrcCurrency: "btc", DstCurrency: "usdt", Side: nobitex.SideBuy, Type: nobitex.OrderTypeLimit,
+		Amount: "0.001", Price: "40000", ClientOrderID: id,
+	})
+	var apiErr *nobitex.APIError
+	if err == nil || errors.As(err, &apiErr) && apiErr.StatusCode < 500 {
+		return order, err // placed, or rejected
+	}
+
+	// The order may exist. This finds it if it is still open.
+	lookup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if order, lookupErr := client.Order(lookup, nobitex.OrderRef{ClientOrderID: id}); lookupErr == nil {
+		return order, nil
+	}
+	return nil, err
+}
 ```
 
-# Trading
-
-## Create Order
+Buy with a take profit and a stop loss:
 
 ```go
-createOrder, err := client.CreateOrder(types.CreateOrderParams{
-    Execution:   "limit",
-    Type:        "buy",
-    SrcCurrency: "btc",
-    DstCurrency: "usdt",
-    Amount:      "0.01",
-    Price:       "2000000000",
-})
-fmt.Println(order.Id)
+func buyWithExit(ctx context.Context, client *nobitex.Client) (*nobitex.Order, error) {
+	return client.PlaceOrder(ctx, nobitex.OrderRequest{
+		SrcCurrency: "btc", DstCurrency: "usdt", Side: nobitex.SideBuy, Type: nobitex.OrderTypeLimit,
+		Amount: "0.001", Price: "40000",
+		ExitOrder: &nobitex.ExitOrder{Price: "44000", StopPrice: "38000", StopLimitPrice: "37900"},
+	})
+}
 ```
 
-## Cancel Order
+## Cancel orders
 
 ```go
-cancelOrder, err := client.CancelOrder(types.CancelOrderParams{
-    Id: 555,
-})
+func cancelOld(ctx context.Context, client *nobitex.Client, id int64) error {
+	if _, err := client.CancelOrder(ctx, nobitex.OrderRef{ID: id}); err != nil {
+		return err
+	}
+	// All spot orders in one market that are older than an hour.
+	return client.CancelOrders(ctx, nobitex.CancelOrdersRequest{
+		SrcCurrency: "btc", DstCurrency: "usdt", TradeType: nobitex.TradeTypeSpot, OlderThan: time.Hour,
+	})
+}
 ```
 
-## Bulk Cancel Orders
+## List orders
+
+Read all pages:
 
 ```go
-bulkCancel, err := client.CancelOrderBulk(types.CancelOrderBulkParams{
-    Hours:       2,
-    Execution:   "limit",
-    TradeType:   types.TradeTypeSpot,
-    SrcCurrency: "btc",
-    DstCurrency: "usdt",
-})
+func doneOrders(ctx context.Context, client *nobitex.Client) ([]nobitex.Order, error) {
+	var orders []nobitex.Order
+	for page := 1; ; page++ {
+		result, err := client.Orders(ctx, nobitex.OrdersQuery{Status: nobitex.OrdersDone, Page: page})
+		if err != nil {
+			return nil, err
+		}
+		orders = append(orders, result.Orders...)
+		if !result.HasNext {
+			return orders, nil
+		}
+	}
+}
 ```
 
-## Get Orders History
+## Balances
 
 ```go
-orderHistory, err := client.GetOrdersHistory(types.GetOrdersListParams{
-    SrcCurrency: "btc",
-    DstCurrency: "usdt",
-})
-fmt.Println(history.Orders)
+func printBalances(ctx context.Context, client *nobitex.Client) error {
+	balances, err := client.Balances(ctx, nobitex.BalancesQuery{})
+	if err != nil {
+		return err
+	}
+	for _, b := range balances {
+		fmt.Println(b.Currency, "available:", b.Available, "blocked:", b.Blocked)
+	}
+	return nil
+}
 ```
 
-## Get Open Orders
+## Time limits
+
+The context limits a call as a whole, with its retries. `Options.Timeout` limits each attempt.
 
 ```go
-openOrders, err := client.GetOpenOrders(types.GetOrdersListParams{})
-fmt.Println(open.Orders)
+func quickTrades(client *nobitex.Client) ([]nobitex.Trade, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	trades, err := client.Trades(ctx, "BTCIRT")
+	if errors.Is(err, context.DeadlineExceeded) {
+		return nil, fmt.Errorf("Nobitex is slow: %w", err)
+	}
+	return trades, err
+}
 ```
 
-## Get Order Status
+## Follow your orders
 
 ```go
-orderStatus, err := client.GetOrderStatus(types.GetOrderStatusParams{
-    Id: 9999,
-})
-fmt.Println(st)
-```
-
-# User Trades
-
-```go
-trades, err := client.GetUserTrades(types.GetUserTradesParams{
-    SrcCurrency: "btc",
-    DstCurrency: "usdt",
-})
-fmt.Println(trades.Trades)
-```
-
-# Error Handling
-
-```go
-_, err := client.GetNobitexConfig()
-if err != nil {
-    if apiErr, ok := err.(*nobitex.APIError); ok {
-        fmt.Println("Status:", apiErr.Status)
-        fmt.Println("Code:", apiErr.Code)
-        fmt.Println("Message:", apiErr.Message)
-        fmt.Println("Detail:", apiErr.Detail)
-    }
+func followOrders(ctx context.Context, client *nobitex.Client) error {
+	live, err := stream.New(stream.Options{API: client, OnError: func(err error) { log.Print(err) }})
+	if err != nil {
+		return err
+	}
+	defer live.Close()
+	_, err = live.SubscribeMyOrders(ctx, func(o stream.OrderUpdate) {
+		if o.Status == stream.OrderFailed {
+			fmt.Println("rejected:", o.ClientOrderID, o.Code)
+			return
+		}
+		fmt.Println(o.OrderID, o.Symbol, o.Status, o.FilledAmount)
+	})
+	if err != nil {
+		return err
+	}
+	if err := live.Connect(ctx); err != nil {
+		return err
+	}
+	<-ctx.Done()
+	return nil
 }
 ```
