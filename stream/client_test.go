@@ -41,7 +41,7 @@ func TestTestsCannotReachTheExchange(t *testing.T) {
 }
 
 func TestNewRejectsBadURLs(t *testing.T) {
-	for _, bad := range []string{"https://ws.nobitex.ir", "ws.nobitex.ir", "wss://", "wss://a,wss://b", "wss://a/?token=x", "wss://a/#b", "wss://u:hunter2@a", "wss://a/%zz", "wss://a?", "wss://a#", "wss://a/?"} {
+	for _, bad := range []string{"https://ws.nobitex.ir", "WSS://ws.nobitex.ir", "ws.nobitex.ir", "wss://", "wss://a,wss://b", "wss://a/?token=x", "wss://a/#b", "wss://u:hunter2@a", "wss://a/%zz", "wss://a?", "wss://a#", "wss://a/?"} {
 		if _, err := New(Options{URL: bad}); err == nil || strings.Contains(err.Error(), "hunter2") {
 			t.Errorf("%s: err = %v", bad, err)
 		}

@@ -44,7 +44,8 @@ type Options struct {
 	URL string
 
 	// API is a client with credentials. It is needed for SubscribeMyOrders and
-	// SubscribeMyTrades only, and gets the tokens for the connection.
+	// SubscribeMyTrades only, and gets the tokens for the connection. If it logs in
+	// for that, the login and its Captcha function have five minutes.
 	API *nobitex.Client
 
 	// DialContext opens the TCP connection. If it is set, the proxy settings of
@@ -86,11 +87,12 @@ func (o Options) safeURL() string {
 	return o.URL
 }
 
-// validURL allows no "@", so that a valid URL never holds a password, and no
-// comma, which the library reads as a list of addresses.
+// validURL allows no "@", so that a valid URL never holds a password, no comma,
+// which the library reads as a list of addresses, and no scheme with capital
+// letters, on which it panics.
 func validURL(s string) bool {
 	u, err := url.Parse(s)
-	return err == nil && (u.Scheme == "wss" || u.Scheme == "ws") && u.Host != "" && !strings.ContainsAny(s, "@?#,")
+	return err == nil && (strings.HasPrefix(s, "wss://") || strings.HasPrefix(s, "ws://")) && u.Host != "" && !strings.ContainsAny(s, "@?#,")
 }
 
 // MarshalJSON implements json.Marshaler. It writes the URL only.
@@ -157,12 +159,12 @@ func (c *Client) LogValue() slog.Value { return slog.StringValue(fmt.Sprint(c)) 
 
 // New returns a Client. It does not connect.
 func New(opts Options) (*Client, error) {
-	return newClient(opts, limits{token: 30 * time.Second, messages: 10_000})
+	return newClient(opts, limits{token: 5 * time.Minute, messages: 10_000})
 }
 
 type limits struct {
 	reply    time.Duration // for an answer of the server, 0 for that of the library
-	token    time.Duration // for a token request
+	token    time.Duration // for a token request, with the login and its captcha
 	messages int           // that wait for the handlers
 }
 

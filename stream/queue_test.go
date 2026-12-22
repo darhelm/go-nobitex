@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -330,4 +331,12 @@ func TestMessagesBeforeAFinalDisconnectAreHandled(t *testing.T) {
 		}
 	}
 	time.Sleep(20 * time.Millisecond) // for an error that should not come
+}
+
+// A callback can end its goroutine, for example with t.Fatal.
+func TestCallbackThatEndsItsGoroutine(t *testing.T) {
+	q, done := newQueue(5), make(chan struct{})
+	q.push(call{run: runtime.Goexit})
+	q.push(call{run: func() { close(done) }})
+	receive(t, done)
 }

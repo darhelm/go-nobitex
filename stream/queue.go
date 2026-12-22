@@ -53,6 +53,12 @@ func (q *queue) push(c call) {
 // work ends when the queue is empty. The lock is not held during a call, but it
 // makes the decision to start one atomic with close and end.
 func (q *queue) work() {
+	done := false
+	defer func() {
+		if !done { // a callback ended the goroutine with runtime.Goexit
+			go q.work()
+		}
+	}()
 	q.mu.Lock()
 	for len(q.calls) > 0 {
 		c := q.calls[0]
@@ -70,6 +76,7 @@ func (q *queue) work() {
 		q.mu.Lock()
 	}
 	q.running = false
+	done = true
 	q.mu.Unlock()
 }
 

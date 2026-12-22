@@ -90,7 +90,8 @@ type Options struct {
 
 	// Captcha is called for the answer to a captcha before each login. Nobitex
 	// documents that logins need one. Without it, the login is sent with the
-	// value "api", which Nobitex used to accept from programs.
+	// value "api", which Nobitex used to accept from programs. The function must
+	// return when ctx ends.
 	Captcha func(ctx context.Context) (Captcha, error)
 }
 
