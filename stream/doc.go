@@ -3,7 +3,16 @@
 //
 // Create a Client with New, add subscriptions, then call Connect:
 //
-//	c, err := stream.New(stream.Options{OnError: func(err error) { log.Print(err) }})
+//	ctx, stop := context.WithCancelCause(ctx)
+//	defer stop(nil)
+//	c, err := stream.New(stream.Options{
+//		OnError: func(err error) { log.Print(err) },
+//		OnDisconnect: func(e *stream.DisconnectError) {
+//			if e.Final { // the client has given up
+//				stop(e)
+//			}
+//		},
+//	})
 //	if err != nil {
 //		return err
 //	}
@@ -12,17 +21,33 @@
 //	if err != nil {
 //		return err
 //	}
-//	return c.Connect(ctx)
+//	if err := c.Connect(ctx); err != nil {
+//		return err
+//	}
+//	<-ctx.Done()
+//	return context.Cause(ctx)
 //
 // All handlers and callbacks of a Client run one at a time, and messages are
 // handled in the order they arrive. Handlers must be quick: while one runs, the
-// client cannot answer the pings of the server, which closes the connection
-// after about 8 seconds. Handlers may call Close, Unsubscribe and the Subscribe
-// methods, but not Connect.
+// client cannot read anything else, and the connection is lost if that takes
+// too long. Stay well under 5 seconds. Handlers may call Close, Unsubscribe and
+// the Subscribe methods, but not Connect.
 //
 // A lost connection is restored, and its subscriptions continue after the last
 // message that arrived. If the server no longer has all messages in between, or
 // keeps none for the channel, OnError gets ErrMessagesLost.
+//
+// The client gives up if the server refuses it for good, for example because the
+// API key is no longer valid. OnDisconnect gets a DisconnectError with Final set,
+// and OnError may get nothing. The client is then closed, so create a new one to
+// go on. The server can also end a single subscription: then OnError gets a
+// ChannelError with Final set.
+//
+// The server sends no snapshot. To start from a complete state, subscribe, then
+// load it over REST when Options.OnSubscribe is called, either quickly or in a
+// goroutine. A snapshot loaded earlier can miss a change. OnSubscribe is called
+// again after each reconnection, and directly after OnError got ErrMessagesLost.
+// Then the state must be loaded again.
 //
 // See https://apidocs.nobitex.ir/websocket/websocket-connection.
 package stream

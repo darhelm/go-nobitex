@@ -55,7 +55,8 @@ type Options struct {
 	OnConnect func()
 
 	// OnDisconnect is called when an established connection is lost, but not after
-	// Close.
+	// Close. If Final is set, the client has given up: it is closed, and no more
+	// data arrives.
 	OnDisconnect func(*DisconnectError)
 
 	// OnError receives failed reconnection attempts and token refreshes, and a

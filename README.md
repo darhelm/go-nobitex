@@ -101,7 +101,16 @@ There are two other ways. Set only one of the three:
 The `stream` package receives live data over WebSocket.
 
 ```go
-client, err := stream.New(stream.Options{OnError: func(err error) { log.Print(err) }})
+ctx, stop := context.WithCancelCause(ctx)
+defer stop(nil)
+client, err := stream.New(stream.Options{
+	OnError: func(err error) { log.Print(err) },
+	OnDisconnect: func(e *stream.DisconnectError) {
+		if e.Final { // the client has given up
+			stop(e)
+		}
+	},
+})
 if err != nil {
 	return err
 }
@@ -114,6 +123,7 @@ if err := client.Connect(ctx); err != nil {
 	return err
 }
 <-ctx.Done()
+return context.Cause(ctx)
 ```
 
 | Method | Channel | Auth | Description |
@@ -130,10 +140,17 @@ if err := client.Connect(ctx); err != nil {
 - **Private channels.** Set `Options.API` to a `*nobitex.Client` with credentials.
 - **Reconnecting.** The client reconnects by itself and asks for the messages it missed. If they are gone, or the channel
   keeps none, `OnError` gets `ErrMessagesLost`.
+- **Giving up.** If the server refuses the client for good, for example because the API key is no longer valid, the client
+  closes itself. `OnDisconnect` gets the reason with `Final` set, and `OnError` may get nothing. Then stop, or create a new
+  client. If the server ends a single subscription, `OnError` gets a `*stream.ChannelError` with `Final` set.
 - **First connection.** `Connect` tries once and returns the error. After that the client is closed, so create a new one.
-- **First message.** The server sends no snapshot when you subscribe. Data arrives with the next change.
+- **First message.** The server sends no snapshot when you subscribe. Data arrives with the next change. Subscribe, then
+  load the order book over REST when `OnSubscribe` is called, quickly or in a goroutine. A snapshot loaded earlier can miss a
+  change. If a message arrives while you load it, keep the order book with the later `UpdatedAt`.
+- **Snapshot after a gap.** `OnSubscribe` is called again after every reconnection. If messages were lost, `OnError` gets
+  `ErrMessagesLost` just before that, and you must load the order book again.
 - **Unknown markets.** The server accepts a subscription to a market that does not exist and sends nothing.
-- **Handlers.** They run one at a time. If one blocks for about 8 seconds, the server closes the connection.
+- **Handlers.** They run one at a time. Each must finish well under 5 seconds, or the connection can be lost.
 - **Limits.** Nobitex allows 450 channels per connection.
 
 ## Configuration
@@ -161,7 +178,8 @@ which also ends the retries.
 | `API` | none | REST client with credentials, for the private channels |
 | `DialContext` | standard dialer | Opens the TCP connection |
 | `OnConnect` | none | Called after every connection |
-| `OnDisconnect` | none | Called when a connection is lost |
+| `OnDisconnect` | none | Called when a connection is lost. With `Final` set, the client has given up |
+| `OnSubscribe` | none | Called with the channel each time the server has confirmed a subscription |
 | `OnError` | none | Receives failed reconnections and token refreshes, rejected subscriptions, unreadable or lost messages |
 
 ## Error handling

@@ -15,7 +15,15 @@ func Example() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	client, err := stream.New(stream.Options{OnError: func(err error) { log.Print(err) }})
+	client, err := stream.New(stream.Options{
+		OnError: func(err error) { log.Print(err) },
+		OnDisconnect: func(e *stream.DisconnectError) {
+			log.Print(e)
+			if e.Final { // the client has given up
+				stop()
+			}
+		},
+	})
 	if err != nil {
 		log.Fatal(err)
 	}

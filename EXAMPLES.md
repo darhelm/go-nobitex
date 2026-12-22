@@ -179,7 +179,17 @@ func quickTrades(client *nobitex.Client) ([]nobitex.Trade, error) {
 
 ```go
 func followOrders(ctx context.Context, client *nobitex.Client) error {
-	live, err := stream.New(stream.Options{API: client, OnError: func(err error) { log.Print(err) }})
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	live, err := stream.New(stream.Options{
+		API:     client,
+		OnError: func(err error) { log.Print(err) },
+		OnDisconnect: func(e *stream.DisconnectError) {
+			if e.Final { // the client has given up
+				stop(e)
+			}
+		},
+	})
 	if err != nil {
 		return err
 	}
@@ -198,6 +208,6 @@ func followOrders(ctx context.Context, client *nobitex.Client) error {
 		return err
 	}
 	<-ctx.Done()
-	return nil
+	return context.Cause(ctx)
 }
 ```
