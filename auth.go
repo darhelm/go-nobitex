@@ -274,10 +274,10 @@ func (a *loginAuth) login(ctx context.Context) (token string, lifetime time.Dura
 		ExpiresIn int64  `json:"expiresIn"`
 	}
 	if err := json.Unmarshal(data, &resp); err != nil {
-		return "", 0, newDecodeError(r, nil, errors.New("invalid JSON"))
+		return "", 0, newDecodeError(r, nil, err)
 	}
 	if resp.Key == "" {
-		return "", 0, newDecodeError(r, nil, errors.New("it has no token"))
+		return "", 0, errors.New("the response has no token")
 	}
 	if resp.ExpiresIn > 0 {
 		lifetime = min(time.Duration(resp.ExpiresIn), rememberLifetime/time.Second) * time.Second

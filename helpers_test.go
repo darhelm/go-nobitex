@@ -147,3 +147,9 @@ func wantAPIError(t testing.TB, err error, status int, code string) *APIError {
 	}
 	return apiErr
 }
+
+func servePrivate(t *testing.T, body string) (*Client, *recorder) {
+	t.Helper()
+	srv := replies(t, 200, body)
+	return newTestClient(t, Options{BaseURL: srv.URL, APIPublicKey: docsPublicKey, APIPrivateKey: docsPrivateKey}), srv
+}

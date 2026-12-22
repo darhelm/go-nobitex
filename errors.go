@@ -79,7 +79,8 @@ func (e *APIError) Is(target error) bool {
 // not be read. After PlaceOrder or a cancel, the change was probably made: look
 // it up before sending the request again.
 type DecodeError struct {
-	// Body is the start of the response, at most 64 KiB. It is empty for logins.
+	// Body is the start of the response, at most 64 KiB. It is empty if
+	// the response can hold a secret.
 	Body []byte
 	Err  error
 
@@ -97,9 +98,11 @@ func (e *DecodeError) Unwrap() error { return e.Err }
 
 func newDecodeError(r request, body []byte, err error) *DecodeError {
 	e := &DecodeError{Err: err, write: !r.retry && !r.sensitive}
-	if !r.sensitive {
-		e.Body = bytes.Clone(body[:min(len(body), maxDecodeBody)])
+	if r.sensitive {
+		e.Err = errors.New("unexpected format") // the cause can quote the response
+		return e
 	}
+	e.Body = bytes.Clone(body[:min(len(body), maxDecodeBody)])
 	return e
 }
 
