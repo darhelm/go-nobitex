@@ -167,6 +167,15 @@ type request struct {
 	sensitive bool // the response holds a secret and is kept out of errors
 }
 
+// unmarshal reads a response to r.
+func (r request) unmarshal(body []byte, target any) error {
+	err := json.Unmarshal(body, target)
+	if err != nil && r.sensitive {
+		return errors.New("unexpected format") // err can quote the response
+	}
+	return err
+}
+
 // fetch sends r and converts the response from its wire type W to T. op is the
 // method name used in errors.
 func fetch[W, T any](ctx context.Context, c *Client, op string, r request, convert func(W) (T, error)) (T, error) {
@@ -176,7 +185,7 @@ func fetch[W, T any](ctx context.Context, c *Client, op string, r request, conve
 	)
 	body, err := c.do(ctx, r)
 	if err == nil {
-		if err = json.Unmarshal(body, &wire); err == nil {
+		if err = r.unmarshal(body, &wire); err == nil {
 			result, err = convert(wire)
 		}
 		if apiErr, ok := err.(*APIError); ok { // a failure that only convert can see

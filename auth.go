@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -273,7 +272,7 @@ func (a *loginAuth) login(ctx context.Context) (token string, lifetime time.Dura
 		Key       string `json:"key"`
 		ExpiresIn int64  `json:"expiresIn"`
 	}
-	if err := json.Unmarshal(data, &resp); err != nil {
+	if err := r.unmarshal(data, &resp); err != nil {
 		return "", 0, newDecodeError(r, nil, err)
 	}
 	if resp.Key == "" {

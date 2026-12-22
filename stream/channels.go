@@ -95,9 +95,6 @@ func subscribe[W, T any](c *Client, channel string, handler func(T), convert fun
 	}
 
 	sub.OnPublication(func(e centrifuge.PublicationEvent) {
-		if s.ended.Load() {
-			return
-		}
 		value, err := decode(e.Data, convert)
 		if err != nil {
 			report(&ChannelError{Data: e.Data, Err: fmt.Errorf("the message cannot be read: %w", err)})

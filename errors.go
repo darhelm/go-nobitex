@@ -98,11 +98,9 @@ func (e *DecodeError) Unwrap() error { return e.Err }
 
 func newDecodeError(r request, body []byte, err error) *DecodeError {
 	e := &DecodeError{Err: err, write: !r.retry && !r.sensitive}
-	if r.sensitive {
-		e.Err = errors.New("unexpected format") // the cause can quote the response
-		return e
+	if !r.sensitive {
+		e.Body = bytes.Clone(body[:min(len(body), maxDecodeBody)])
 	}
-	e.Body = bytes.Clone(body[:min(len(body), maxDecodeBody)])
 	return e
 }
 

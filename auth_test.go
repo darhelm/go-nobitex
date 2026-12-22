@@ -411,6 +411,36 @@ func TestLoginIsNeverRetried(t *testing.T) {
 	}
 }
 
+func TestEveryLoginUsesANewTOTPCode(t *testing.T) {
+	srv, _ := loginServer(t, nil)
+	c := newTestClient(t, Options{BaseURL: srv.URL, Username: "u", Password: "p", TOTPSecret: rfcSecret})
+	auth := c.auth.(*loginAuth)
+	// The times and codes are test vectors of RFC 6238.
+	for _, step := range []struct {
+		unix int64
+		code string
+	}{{1111111109, "081804"}, {1234567890, "005924"}} {
+		auth.now = func() time.Time { return time.Unix(step.unix, 0) }
+		auth.token = ""
+		if _, err := auth.current(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got := srv.last(t).Header.Get("X-TOTP"); got != step.code {
+			t.Errorf("X-TOTP at %d = %q, want %q", step.unix, got, step.code)
+		}
+	}
+}
+
+func TestUnreadableLoginResponseIsNotQuoted(t *testing.T) {
+	const secret = "99999999999999999999"
+	srv := replies(t, 200, `{"status":"success","key":"t","expiresIn":`+secret+`}`)
+	c := newTestClient(t, Options{BaseURL: srv.URL, Username: "u", Password: "p"})
+	_, err := c.do(t.Context(), readPrivate())
+	if err == nil || strings.Contains(fmt.Sprintf("%v %+v", err, err), secret) {
+		t.Errorf("err = %v", err)
+	}
+}
+
 func TestLoginResponseWithoutToken(t *testing.T) {
 	const challenge = `{"status":"ok","mfaToken":"secret-mfa","mfaMethod":2}`
 	srv := replies(t, 200, challenge)
@@ -476,5 +506,27 @@ func TestTOTPCode(t *testing.T) {
 		if got, err := parseTOTPSecret(secret); err != nil || string(got) != string(want) || len(got) == 0 {
 			t.Errorf("%q: got %q, %v", secret, got, err)
 		}
+	}
+}
+
+func TestTimeoutWhileReadingALoginResponse(t *testing.T) {
+	release := make(chan struct{})
+	srv := newRecorder(t, func(w http.ResponseWriter, _ *http.Request, _ int) {
+		w.Header().Set("Content-Length", "100")
+		_, _ = io.WriteString(w, `{"status":"success","key":"secret-key`)
+		w.(http.Flusher).Flush()
+		<-release
+	})
+	defer close(release)
+	c := newTestClient(t, Options{BaseURL: srv.URL, Username: "u", Password: "p"})
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel()
+	_, err := c.do(ctx, writeRequest)
+	if !errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "secret-key") {
+		t.Errorf("err = %v", err)
+	}
+	var decodeErr *DecodeError
+	if errors.As(err, &decodeErr) && len(decodeErr.Body) != 0 {
+		t.Error("the error keeps the login response")
 	}
 }

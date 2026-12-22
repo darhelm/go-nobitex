@@ -421,9 +421,10 @@ func write(path string, body any) request {
 	return request{method: http.MethodPost, path: path, body: body, private: true}
 }
 
-// PlaceOrder places an order and never repeats the request. If the error is
-// neither an APIError nor a problem with the request itself, such as after a
-// timeout, the order may exist: look for it with Order and its ClientOrderID.
+// PlaceOrder places an order and never repeats the request. After an APIError
+// with a StatusCode below 500 there is no order. After a timeout, a DecodeError or
+// a StatusCode of 500 and more it may exist: look for it with Order and its
+// ClientOrderID.
 //
 // See the [Nobitex docs].
 //

@@ -180,8 +180,8 @@ case err != nil:
 `errors.Is` also works with `ErrRateLimited`, `ErrNotFound`, `ErrNoCredentials` and the context errors.
 
 A `*nobitex.DecodeError` means that Nobitex accepted the request but its response is unreadable. After `PlaceOrder`, the
-order then probably exists. After a timeout or a network error it may exist. Look it up with `Order` and its
-`ClientOrderID` before you try again.
+order then probably exists. After a timeout, a network error or an HTTP status of 500 and more it may exist. Look it up with
+`Order` and its `ClientOrderID` before you try again.
 
 ## Notes
 

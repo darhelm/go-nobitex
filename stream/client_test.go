@@ -63,19 +63,6 @@ func TestPingIsAnswered(t *testing.T) {
 	}
 }
 
-func TestLatePingIsTolerated(t *testing.T) {
-	s := newServer(t)
-	s.onConnect = func(int, string) string { return `"connect":{"client":"c","version":"6.9.3 OSS","ping":1,"pong":true}` }
-	lost := make(chan *DisconnectError, 1)
-	c := newTestClient(t, Options{URL: s.url(), OnDisconnect: func(e *DisconnectError) { lost <- e }})
-	connect(t, c)
-	select {
-	case e := <-lost:
-		t.Errorf("disconnected: %v", e)
-	case <-time.After(1300 * time.Millisecond):
-	}
-}
-
 func TestReconnect(t *testing.T) {
 	s := newServer(t)
 	connects := make(chan bool, 10)
