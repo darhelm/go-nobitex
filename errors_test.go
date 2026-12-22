@@ -118,12 +118,16 @@ func TestOutcomeUnknown(t *testing.T) {
 		{"incomplete order", 200, incomplete, true, "was accepted, but the response cannot be read (order 77)", 77},
 		{"incomplete order, other layout", 200, "{ \"order\" : { \"type\":\"buy\", \"id\" : 77 },\n\"status\" : \"ok\" }", true, "was accepted", 77},
 		{"list of orders", 200, `{"status":"ok","orders":[{"id":27},{"id":28}]}`, true, "was accepted", 27},
-		{"bad request that says ok", 400, `{"status":"ok","order":` + placedOrder + `}`, true, "Bad Request, but it says", 0},
-		{"not found that says success", 404, `{ "message":"m", "status" : "success" }`, true, "m, but it says", 0},
-		{"cut off response that says ok", 422, `{"status": "ok", "order":{"id":2`, true, "but it says", 0},
-		{"forbidden that says ok", 403, `{"status":"ok"}`, true, "but it says", 0},
+		{"bad request that says ok", 400, `{"status":"ok","order":` + placedOrder + `}`, true, "was accepted, but the response contradicts itself (order 25): HTTP 400: Bad Request", 25},
+		{"not found that says success", 404, `{ "message":"m", "status" : "success" }`, true, "was accepted, but the response contradicts itself: HTTP 404: m", 0},
+		{"cut off response that says ok", 422, `{"status": "ok", "order":{"id":2`, true, "was accepted, but", 0},
+		{"forbidden that says ok", 403, `{"status":"ok"}`, true, "was accepted, but", 0},
+		{"failed with an order", 200, `{"status":"failed","code":"X","order":` + placedOrder + `}`, true, "may have taken effect, but the response contradicts itself (order 25): HTTP 200: X", 25},
+		{"failed with an order without id", 200, `{"status":"failed","order":{"type":"buy"}}`, true, "contradicts itself", 0},
+		{"bad request with orders", 400, `{"status":"failed","orders":[` + placedOrder + `]}`, true, "contradicts itself", 25},
 
 		{"refused", 200, `{"status":"failed","code":"SmallOrder"}`, false, "SmallOrder", 0},
+		{"refused with a null order", 200, `{"status":"failed","code":"SmallOrder","order":null}`, false, "SmallOrder", 0},
 		{"bad request", 400, `{"status":"failed","code":"ParseError"}`, false, "ParseError", 0},
 		{"not allowed", 401, ``, false, "HTTP 401", 0},
 		{"rate limit", 429, ``, false, "HTTP 429", 0},
@@ -149,6 +153,25 @@ func TestOutcomeUnknown(t *testing.T) {
 		if _, err := c.Order(t.Context(), OrderRef{ID: 1}); errors.Is(err, ErrOutcomeUnknown) {
 			t.Errorf("%s: a read gave %v", tt.name, err)
 		}
+	}
+}
+
+func TestContradictionKeepsTheAPIError(t *testing.T) {
+	srv := replies(t, 200, `{"status":"failed","code":"X","message":"m","order":`+placedOrder+`}`)
+	c := newTestClient(t, Options{BaseURL: srv.URL, Token: "t"})
+	_, err := c.PlaceOrder(t.Context(), limitBuy)
+	var decodeErr *DecodeError
+	if got := wantAPIError(t, err, 200, "X"); !errors.As(err, &decodeErr) || !strings.Contains(string(decodeErr.Body), `"id":25`) || got.Message != "m" {
+		t.Errorf("err = %+v", err)
+	}
+	// Documented: a cancel that came too late contains the order.
+	_, err = c.CancelOrder(t.Context(), OrderRef{ID: 25})
+	if wantAPIError(t, err, 200, "X"); errors.As(err, &decodeErr) && errors.Is(err, ErrOutcomeUnknown) {
+		t.Errorf("CancelOrder: err = %v", err)
+	}
+	// A read changes nothing.
+	if _, err = c.Order(t.Context(), OrderRef{ID: 25}); errors.Is(err, ErrOutcomeUnknown) {
+		t.Errorf("Order: err = %v", err)
 	}
 }
 

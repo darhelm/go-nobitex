@@ -137,7 +137,8 @@ Go 1.26 or later is required.
 - Retries for reads, a default timeout, a size limit for responses, and errors that work with `errors.Is`.
 - Checks of order values before anything is sent.
 - `ErrOutcomeUnknown` tells a lost response from a rejected order. `CancelOrders` also returns it when it failed after some
-  orders may have been canceled. `DecodeError.OrderID` has the id of an order whose response is incomplete.
+  orders may have been canceled. `DecodeError.OrderID` has the id of an order whose response is incomplete or
+  contradicts itself.
 - `CodeDuplicateClientOrderID` and `CodeDuplicateOrder`, after which an earlier order probably exists.
 - Clients and options hide credentials when they are printed, logged or written as JSON.
 

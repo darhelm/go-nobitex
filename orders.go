@@ -548,7 +548,9 @@ func (c *Client) CancelOrder(ctx context.Context, ref OrderRef) (*Order, error) 
 		ClientOrderID string `json:"clientOrderId,omitempty"`
 		Status        string `json:"status"`
 	}{ref.ID, ref.ClientOrderID, "canceled"}
-	return fetch(ctx, c, "CancelOrder", write("/market/orders/update-status", body), wireOrderResult.convert)
+	request := write("/market/orders/update-status", body)
+	request.failsWithOrder = true
+	return fetch(ctx, c, "CancelOrder", request, wireOrderResult.convert)
 }
 
 // CancelOrders cancels all active orders that match r. Nobitex does not say which

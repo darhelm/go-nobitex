@@ -89,9 +89,10 @@ func (e *APIError) Is(target error) bool {
 	return false
 }
 
-// DecodeError means that Nobitex answered with a 2xx status, but the response is
-// incomplete or cannot be read. It matches ErrOutcomeUnknown after a request that
-// changes something.
+// DecodeError means that Nobitex answered, but the response is incomplete, cannot
+// be read or contradicts itself, such as a refusal that contains the placed order.
+// In the last case Err is an *APIError. It matches ErrOutcomeUnknown after a request
+// that changes something.
 type DecodeError struct {
 	// OrderID is the id of the order in the response to a request that changes
 	// something, or 0 if it has none. After PlaceOCO it is the id of the first
@@ -111,11 +112,14 @@ func (e *DecodeError) Error() string {
 	var text string
 	switch {
 	case e.accepted:
-		text = "the request was accepted, but the response cannot be read"
+		text = "the request was accepted, but "
 	case e.write:
-		text = "the request may have taken effect, but the response cannot be read"
-	default:
-		text = "the response cannot be read"
+		text = "the request may have taken effect, but "
+	}
+	if _, ok := e.Err.(*APIError); ok {
+		text += "the response contradicts itself"
+	} else {
+		text += "the response cannot be read"
 	}
 	if e.OrderID != 0 {
 		text += fmt.Sprintf(" (order %d)", e.OrderID)
@@ -146,6 +150,7 @@ func newDecodeError(r request, body []byte, err error) *DecodeError {
 // character, because its last digits could be missing.
 var (
 	startsOK = regexp.MustCompile(`^\s*\{\s*"status"\s*:\s*"ok"`)
+	anyOrder = regexp.MustCompile(`"orders?"\s*:\s*\[?\s*\{`)
 	orderID  = regexp.MustCompile(`"orders?"\s*:\s*\[?\s*\{[^{}]*?"id"\s*:\s*([0-9]+)[\s,}]`)
 )
 
@@ -170,6 +175,12 @@ func readStatus(body []byte) any {
 	return envelope.Status
 }
 
+// contradicts reports whether a failure says that it is a success, or has an order
+// that should not exist.
+func (r request) contradicts(body []byte) bool {
+	return saysOK(body) || anyOrder.Match(body) && !r.failsWithOrder
+}
+
 // saysOK also reads a body that breaks off.
 func saysOK(body []byte) bool { return startsOK.Match(body) || isOK(readStatus(body)) }
 
@@ -181,6 +192,15 @@ func isFailure(body []byte) bool {
 	status := readStatus(body)
 	_, isText := status.(string)
 	return isText && !isOK(status)
+}
+
+// failure returns the error for a response that reports one.
+func failure(r request, resp *http.Response, body []byte) error {
+	err := newAPIError(r, resp, body)
+	if r.contradicts(body) {
+		return newDecodeError(r, body, err)
+	}
+	return err
 }
 
 // newAPIError reads the known error formats from any body, JSON or not.
@@ -209,7 +229,7 @@ func newAPIError(r request, resp *http.Response, body []byte) *APIError {
 
 	e.Code = text("code")
 	if r.changes() {
-		refused := resp.StatusCode/100 == 4 && resp.StatusCode != http.StatusRequestTimeout && !saysOK(body) ||
+		refused := resp.StatusCode/100 == 4 && resp.StatusCode != http.StatusRequestTimeout ||
 			resp.StatusCode/100 == 2 && readStatus(body) == "failed"
 		e.unknown = !refused || r.bulk && !e.beforeAnyWork()
 	}
@@ -227,9 +247,6 @@ func newAPIError(r request, resp *http.Response, body []byte) *APIError {
 	}
 	if e.Message == "" {
 		e.Message = "unknown error"
-	}
-	if r.changes() && saysOK(body) {
-		e.Message += ", but it says that the request was accepted"
 	}
 
 	now := time.Now()

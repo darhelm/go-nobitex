@@ -200,7 +200,7 @@ case err != nil:
 ```
 
 `errors.Is` also works with `ErrOutcomeUnknown`, `ErrRateLimited`, `ErrNotFound`, `ErrNoCredentials` and the context errors.
-A `*nobitex.DecodeError` means that a response is incomplete or unreadable.
+A `*nobitex.DecodeError` means that a response is incomplete, unreadable or contradicts itself.
 
 ### When an order may exist
 

@@ -181,10 +181,11 @@ type request struct {
 	body   any // sent as JSON unless nil
 	header http.Header
 
-	private   bool // needs credentials
-	retry     bool // set only for reads
-	bulk      bool // changes many things, and can fail after some of them
-	sensitive bool // the response holds a secret and is kept out of errors
+	private        bool // needs credentials
+	retry          bool // set only for reads
+	bulk           bool // changes many things, and can fail after some of them
+	failsWithOrder bool // a documented refusal contains the order
+	sensitive      bool // the response holds a secret and is kept out of errors
 }
 
 // changes reports whether r places, changes or cancels something.
@@ -353,7 +354,7 @@ func (c *Client) send(req *http.Request, r request) (body []byte, retryable bool
 
 	if resp.StatusCode/100 != 2 {
 		retryable := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
-		return nil, retryable, newAPIError(r, resp, body)
+		return nil, retryable, failure(r, resp, body)
 	}
 	if readErr != nil {
 		return nil, true, newDecodeError(r, body, readErr)
@@ -362,7 +363,7 @@ func (c *Client) send(req *http.Request, r request) (body []byte, retryable bool
 		return nil, false, newDecodeError(r, body, errTooLarge)
 	}
 	if isFailure(body) {
-		return nil, false, newAPIError(r, resp, body)
+		return nil, false, failure(r, resp, body)
 	}
 	return body, false, nil
 }
