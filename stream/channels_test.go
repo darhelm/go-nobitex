@@ -236,6 +236,34 @@ func TestUnsubscribe(t *testing.T) {
 	}
 }
 
+func TestUnsubscribeStopsAWaitingMessage(t *testing.T) {
+	s := newServer(t)
+	c := newTestClient(t, Options{URL: s.url()})
+	read, calls := make(chan any, 1), make(chan int, 1)
+	sub, err := subscribe(c, "public:x", func(n int) { calls <- n }, func(n int) (int, error) {
+		read <- n
+		return n, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	connect(t, c)
+	s.expect("subscribe public:x")
+
+	c.callbacks.Lock() // as if another handler were running
+	s.last().send(push("public:x", "1", 101))
+	receive(t, read)
+	sub.Unsubscribe()
+	c.callbacks.Unlock()
+
+	s.expect("unsubscribe public:x")
+	s.last().send("{}")
+	s.expect("pong") // everything before it is handled
+	if len(calls) != 0 {
+		t.Error("the handler ran after Unsubscribe")
+	}
+}
+
 func TestUnsubscribeInsideHandler(t *testing.T) {
 	s := newServer(t)
 	c := newTestClient(t, Options{URL: s.url()})
