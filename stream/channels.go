@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/centrifugal/centrifuge-go"
@@ -61,7 +60,7 @@ type Subscription struct {
 	client  *Client
 	channel string
 	sub     *centrifuge.Subscription
-	ended   atomic.Bool
+	ended   bool // by Unsubscribe, guarded by the mutex of the queue
 }
 
 // Channel returns the name of the channel.
@@ -70,10 +69,9 @@ func (s *Subscription) Channel() string { return s.channel }
 // Unsubscribe ends the subscription. No handler of it starts afterwards. It can
 // be called more than once.
 func (s *Subscription) Unsubscribe() {
-	if !s.ended.Swap(true) {
-		_ = s.sub.Unsubscribe() // fails only if the client is closed
-		_ = s.client.conn.RemoveSubscription(s.sub)
-	}
+	s.client.queue.end(s)
+	_ = s.sub.Unsubscribe() // fails only if the client is closed
+	_ = s.client.conn.RemoveSubscription(s.sub)
 }
 
 // subscribe opens a channel whose messages are read as W and handled as T.
@@ -90,11 +88,9 @@ func subscribe[W, T any](c *Client, channel string, handler func(T), convert fun
 	}
 	s := &Subscription{client: c, channel: channel, sub: sub}
 	report := func(e *ChannelError) {
-		if s.ended.Load() && !e.Final {
-			return
-		}
 		e.Channel = channel
-		c.report(e)
+		// Unreadable messages wait like the others.
+		c.report(call{sub: s, message: e.Data != nil}, e)
 	}
 
 	sub.OnPublication(func(e centrifuge.PublicationEvent) {
@@ -103,9 +99,7 @@ func subscribe[W, T any](c *Client, channel string, handler func(T), convert fun
 			report(&ChannelError{Data: e.Data, Err: fmt.Errorf("the message cannot be read: %w", err)})
 			return
 		}
-		if !s.ended.Load() && !c.closed.Load() {
-			handler(value)
-		}
+		c.queue.push(call{sub: s, message: true, run: func() { handler(value) }})
 	})
 	again := false
 	sub.OnSubscribed(func(e centrifuge.SubscribedEvent) {
@@ -113,8 +107,8 @@ func subscribe[W, T any](c *Client, channel string, handler func(T), convert fun
 			report(&ChannelError{Err: ErrMessagesLost})
 		}
 		again = true
-		if c.opts.OnSubscribe != nil && !s.ended.Load() && !c.closed.Load() {
-			c.opts.OnSubscribe(channel)
+		if c.opts.OnSubscribe != nil {
+			c.queue.push(call{sub: s, run: func() { c.opts.OnSubscribe(channel) }})
 		}
 	})
 	sub.OnError(func(e centrifuge.SubscriptionErrorEvent) {
@@ -129,9 +123,6 @@ func subscribe[W, T any](c *Client, channel string, handler func(T), convert fun
 		report(channelErr)
 	})
 	sub.OnUnsubscribed(func(e centrifuge.UnsubscribedEvent) {
-		if s.ended.Swap(true) {
-			return // by Unsubscribe
-		}
 		_ = c.conn.RemoveSubscription(sub)
 		if e.Reason == "" {
 			e.Reason = "the server ended the subscription without a reason"

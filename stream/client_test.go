@@ -162,8 +162,9 @@ func TestFinalDisconnect(t *testing.T) {
 	lost := make(chan *DisconnectError, 10)
 	c := newTestClient(t, Options{URL: s.url(), OnDisconnect: func(e *DisconnectError) { lost <- e }})
 	connect(t, c)
-	_ = s.last().WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(3501, "bad request"), time.Now().Add(time.Second))
-	if e := receive(t, lost); e.Code != 3501 || !e.Final || !strings.Contains(e.Error(), "bad request") {
+	start := time.Now()
+	_ = s.last().WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(3501, "bad request"), start.Add(time.Second))
+	if e := receive(t, lost); time.Since(start) > 700*time.Millisecond || e.Code != 3501 || !e.Final || !strings.Contains(e.Error(), "bad request") {
 		t.Errorf("got %+v", e)
 	}
 	if _, err := channelTests[0].subscribe(c, nil); !errors.Is(err, ErrClosed) {
@@ -995,13 +996,15 @@ func TestNothingIsReportedAfterClose(t *testing.T) {
 	c.onConnected()
 	c.onDisconnected(&DisconnectError{})
 	c.onError(centrifuge.TransportError{Err: errors.New("no route")})
-	c.report(&ChannelError{})
+	c.report(call{}, &ChannelError{})
+	time.Sleep(10 * time.Millisecond)
 
 	// Connect must not take such an error for its own.
 	c = newTestClient(t, Options{})
 	c.Close()
 	c.onError(centrifuge.TransportError{Err: errors.New("canceled")})
 	c.onDisconnected(&DisconnectError{})
+	c.onConnected()
 	if len(c.ready) != 0 {
 		t.Errorf("Connect would return %v", <-c.ready)
 	}
@@ -1129,7 +1132,7 @@ func TestCloseDuringTraffic(t *testing.T) {
 func streamGoroutines() (n int) {
 	buf := make([]byte, 4<<20)
 	for stack := range strings.SplitSeq(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
-		if strings.Contains(stack, "centrifugal/centrifuge-go") && !strings.Contains(stack, "sendAsyncOn") {
+		if strings.Contains(stack, "(*queue).work") || strings.Contains(stack, "centrifugal/centrifuge-go") && !strings.Contains(stack, "sendAsyncOn") {
 			n++
 		}
 	}

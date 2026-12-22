@@ -27,11 +27,11 @@
 //	<-ctx.Done()
 //	return context.Cause(ctx)
 //
-// All handlers and callbacks of a Client run one at a time, and messages are
-// handled in the order they arrive. Handlers must be quick: while one runs, the
-// client cannot read anything else, and the connection is lost if that takes
-// too long. Stay well under 5 seconds. Handlers may call Close, Unsubscribe and
-// the Subscribe methods, but not Connect.
+// All handlers and callbacks of a Client run one at a time, in the order in
+// which things happened. A slow one does not harm the connection, but the
+// others wait for it, and their data gets old. If 10,000 messages wait, the
+// client stops reading until there is room, and the connection can be lost.
+// Handlers may call Close, Unsubscribe and the Subscribe methods.
 //
 // A lost connection is restored, and its subscriptions continue after the last
 // message that arrived. If the server no longer has all messages in between, or
@@ -44,10 +44,11 @@
 // ChannelError with Final set.
 //
 // The server sends no snapshot. To start from a complete state, subscribe, then
-// load it over REST when Options.OnSubscribe is called, either quickly or in a
-// goroutine. A snapshot loaded earlier can miss a change. OnSubscribe is called
-// again after each reconnection, and directly after OnError got ErrMessagesLost.
-// Then the state must be loaded again.
+// load it over REST when Options.OnSubscribe is called. A snapshot loaded earlier
+// can miss a change. The messages wait meanwhile and can be older than the
+// snapshot, so compare the times. If you have many channels, load in goroutines.
+// OnSubscribe is called again after each reconnection, and directly after OnError
+// got ErrMessagesLost. Then the state must be loaded again.
 //
 // See https://apidocs.nobitex.ir/websocket/websocket-connection.
 package stream

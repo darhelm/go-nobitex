@@ -145,12 +145,14 @@ return context.Cause(ctx)
   client. If the server ends a single subscription, `OnError` gets a `*stream.ChannelError` with `Final` set.
 - **First connection.** `Connect` tries once and returns the error. After that the client is closed, so create a new one.
 - **First message.** The server sends no snapshot when you subscribe. Data arrives with the next change. Subscribe, then
-  load the order book over REST when `OnSubscribe` is called, quickly or in a goroutine. A snapshot loaded earlier can miss a
-  change. If a message arrives while you load it, keep the order book with the later `UpdatedAt`.
+  load the order book over REST when `OnSubscribe` is called. A snapshot loaded earlier can miss a change. The messages wait
+  meanwhile, so skip those with an `UpdatedAt` before that of the snapshot. With many channels, load in goroutines.
 - **Snapshot after a gap.** `OnSubscribe` is called again after every reconnection. If messages were lost, `OnError` gets
   `ErrMessagesLost` just before that, and you must load the order book again.
 - **Unknown markets.** The server accepts a subscription to a market that does not exist and sends nothing.
-- **Handlers.** They run one at a time. Each must finish well under 5 seconds, or the connection can be lost.
+- **Handlers.** All handlers and callbacks run one at a time and in order. A slow one does not harm the connection, but the
+  others wait for it, and their data gets old. If 10,000 messages wait, the client stops reading until there is room, and
+  the connection can be lost.
 - **Limits.** Nobitex allows 450 channels per connection.
 
 ## Configuration

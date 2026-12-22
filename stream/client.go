@@ -67,9 +67,8 @@ type Options struct {
 
 	// OnSubscribe is called each time the server has confirmed a subscription,
 	// also after a reconnection. Changes from then on arrive as messages, so this
-	// is the time to load the current state over REST. Do that in a goroutine if
-	// it can take more than a second. If messages were lost, OnError gets
-	// ErrMessagesLost first.
+	// is the time to load the current state over REST. If messages were lost,
+	// OnError gets ErrMessagesLost first.
 	OnSubscribe func(channel string)
 }
 
@@ -138,6 +137,7 @@ func (e *ChannelError) Unwrap() error { return e.Err }
 type Client struct {
 	opts   Options
 	conn   *centrifuge.Client
+	queue  *queue
 	ctx    context.Context // ends when Close has said goodbye to the server
 	cancel context.CancelFunc
 
@@ -157,6 +157,16 @@ func (c *Client) LogValue() slog.Value { return slog.StringValue(fmt.Sprint(c)) 
 
 // New returns a Client. It does not connect.
 func New(opts Options) (*Client, error) {
+	return newClient(opts, limits{token: 30 * time.Second, messages: 10_000})
+}
+
+type limits struct {
+	reply    time.Duration // for an answer of the server, 0 for that of the library
+	token    time.Duration // for a token request
+	messages int           // that wait for the handlers
+}
+
+func newClient(opts Options, limits limits) (*Client, error) {
 	if opts.URL == "" {
 		opts.URL = DefaultURL
 	}
@@ -164,19 +174,24 @@ func New(opts Options) (*Client, error) {
 		return nil, errors.New("nobitex: the stream URL must be a ws or wss URL without user, query and fragment")
 	}
 
-	c := &Client{opts: opts, ready: make(chan error, 1)}
+	c := &Client{opts: opts, queue: newQueue(limits.messages), ready: make(chan error, 1)}
 	c.ctx, c.cancel = context.WithCancel(context.Background())
 	config := centrifuge.Config{
 		Name:             "go-nobitex",
 		Header:           http.Header{"User-Agent": {"TraderBot/go-nobitex-" + nobitex.Version()}},
 		NetDialContext:   c.dial,
 		HandshakeTimeout: handshakeTimeout,
+		ReadTimeout:      limits.reply,
 	}
 	if opts.DialContext != nil {
 		config.Proxy = func(*http.Request) (*url.URL, error) { return nil, nil }
 	}
 	if opts.API != nil {
-		config.GetToken = func(centrifuge.ConnectionTokenEvent) (string, error) { return opts.API.WebSocketToken(c.ctx) }
+		config.GetToken = func(centrifuge.ConnectionTokenEvent) (string, error) {
+			ctx, cancel := context.WithTimeout(c.ctx, limits.token)
+			defer cancel()
+			return opts.API.WebSocketToken(ctx)
+		}
 	}
 	c.conn = centrifuge.NewJsonClient(opts.URL, config)
 	c.conn.OnConnected(func(centrifuge.ConnectedEvent) { c.onConnected() })
@@ -194,7 +209,8 @@ func New(opts Options) (*Client, error) {
 
 // Connect opens the connection and waits until it is ready. If the first attempt
 // fails or ctx ends, it closes the Client and returns the error. Later the Client
-// reconnects by itself, whatever happens to ctx. Connect can be called once.
+// reconnects by itself, whatever happens to ctx. Connect can be called once. It
+// does not wait for OnConnect.
 func (c *Client) Connect(ctx context.Context) error {
 	if c.closed.Load() {
 		return ErrClosed
@@ -223,12 +239,17 @@ func (c *Client) Connect(ctx context.Context) error {
 // returns, but one that is already running may still finish. Close can be called
 // more than once.
 func (c *Client) Close() {
+	c.queue.close()
+	c.shut()
+}
+
+func (c *Client) shut() {
 	c.closed.Store(true)
 	disconnected := make(chan struct{})
 	go func() {
 		_ = c.conn.Disconnect() // says goodbye to the server
 		close(disconnected)
-		c.conn.Close() // waits for a running handler, which may be our caller
+		c.conn.Close() // waits for the callbacks of the library, one of which may be our caller
 	}()
 	select {
 	case <-disconnected:
@@ -245,19 +266,18 @@ func (c *Client) fail(err error) {
 	}
 }
 
-// The library calls the functions below one after the other, and never while a
-// message is handled. dial calls onError only when nothing else can run.
+// The library calls the functions below, so they must not wait for the user.
 
 func (c *Client) onConnected() {
 	if c.closed.Load() {
 		return
 	}
 	c.dialed.Store(false)
+	if c.opts.OnConnect != nil {
+		c.queue.push(call{run: c.opts.OnConnect})
+	}
 	if !c.connected.Swap(true) {
 		c.fail(nil)
-	}
-	if c.opts.OnConnect != nil {
-		c.opts.OnConnect()
 	}
 }
 
@@ -273,11 +293,13 @@ func (c *Client) onDisconnected(err *DisconnectError) {
 		return
 	}
 	if err.Final {
-		c.Close()
+		c.shut()
 	}
-	if c.opts.OnDisconnect != nil {
-		c.opts.OnDisconnect(err)
-	}
+	c.queue.push(call{last: err.Final, run: func() {
+		if c.opts.OnDisconnect != nil {
+			c.opts.OnDisconnect(err)
+		}
+	}})
 }
 
 // onError gets the errors of connection attempts and token refreshes.
@@ -298,7 +320,7 @@ func (c *Client) onError(err error) {
 		c.fail(err)
 		return
 	}
-	c.report(fmt.Errorf("nobitex: %s: %w", action, err))
+	c.report(call{}, fmt.Errorf("nobitex: %s: %w", action, err))
 
 	var apiErr *nobitex.APIError
 	if errors.Is(err, nobitex.ErrUnauthorized) || errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden {
@@ -307,9 +329,11 @@ func (c *Client) onError(err error) {
 	}
 }
 
-func (c *Client) report(err error) {
-	if c.opts.OnError != nil && !c.closed.Load() {
-		c.opts.OnError(err)
+// report calls OnError with err. The other fields of next are kept.
+func (c *Client) report(next call, err error) {
+	if c.opts.OnError != nil {
+		next.run = func() { c.opts.OnError(err) }
+		c.queue.push(next)
 	}
 }
 
