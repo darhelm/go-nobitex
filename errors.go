@@ -32,8 +32,8 @@ var (
 	// ErrOutcomeUnknown matches an error of a method that places, changes or
 	// cancels orders, if it does not tell whether Nobitex did it: after a network
 	// error or timeout, HTTP 3xx, 408 and 5xx, and a response that is unreadable
-	// or incomplete. Look at your orders before you do anything else, see
-	// PlaceOrder.
+	// or incomplete. CancelOrders may also have done a part of its work. Look at
+	// your orders before you do anything else, see PlaceOrder and CancelOrders.
 	ErrOutcomeUnknown = errors.New("outcome unknown")
 
 	errTooLarge = fmt.Errorf("the response is larger than %d bytes", maxResponseBytes)
@@ -186,11 +186,6 @@ func newAPIError(r request, resp *http.Response, body []byte) *APIError {
 	if !r.sensitive {
 		e.Body = errorBody(body)
 	}
-	if r.changes() {
-		refused := resp.StatusCode/100 == 4 && resp.StatusCode != http.StatusRequestTimeout ||
-			resp.StatusCode/100 == 2 && readStatus(body) == "failed"
-		e.unknown = !refused
-	}
 	var fields map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
@@ -210,6 +205,11 @@ func newAPIError(r request, resp *http.Response, body []byte) *APIError {
 	}
 
 	e.Code = text("code")
+	if r.changes() {
+		refused := resp.StatusCode/100 == 4 && resp.StatusCode != http.StatusRequestTimeout ||
+			resp.StatusCode/100 == 2 && readStatus(body) == "failed"
+		e.unknown = !refused || r.bulk && !e.beforeAnyWork()
+	}
 	// non_field_errors is used by /auth/login/.
 	for _, key := range []string{"message", "detail", "non_field_errors"} {
 		if e.Message == "" {
@@ -229,6 +229,20 @@ func newAPIError(r request, resp *http.Response, body []byte) *APIError {
 	now := time.Now()
 	e.RetryAfter = max(parseRetryAfter(text("backOff"), now), parseRetryAfter(resp.Header.Get("Retry-After"), now))
 	return e
+}
+
+// beforeAnyWork reports whether a refusal is about the request as a whole:
+// credentials, rate limit, parameters or permissions.
+func (e *APIError) beforeAnyWork() bool {
+	switch e.StatusCode {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:
+		return true
+	}
+	switch e.Code {
+	case "ParseError", "InvalidMarketPair", "TradingUnavailable", "FeatureUnavailable":
+		return true
+	}
+	return false
 }
 
 func errorBody(body []byte) []byte { return bytes.Clone(body[:min(len(body), maxErrorBody)]) }

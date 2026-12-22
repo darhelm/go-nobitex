@@ -165,6 +165,7 @@ type request struct {
 
 	private   bool // needs credentials
 	retry     bool // set only for reads
+	bulk      bool // changes many things, and can fail after some of them
 	sensitive bool // the response holds a secret and is kept out of errors
 }
 

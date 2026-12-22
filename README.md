@@ -195,6 +195,9 @@ timeout, a network error, HTTP 3xx, 408 or 5xx, and an unreadable response. Afte
 4. One search without a result is no proof, because the order can appear later. Search again after a few seconds.
 5. If you then send the order again, use the same `ClientOrderID`.
 
+After an error of `CancelOrders` that matches `ErrOutcomeUnknown`, some orders may be canceled and others not. This can also
+be a failure that Nobitex reports itself. Read `OpenOrders` to see what is left.
+
 Nobitex does not fully protect you from placing an order twice. It rejects a `ClientOrderID` only while an order with it is
 open, and an equal order only within 10 seconds. [EXAMPLES.md](EXAMPLES.md#place-an-order) has the code.
 

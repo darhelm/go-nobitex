@@ -553,6 +553,10 @@ func (c *Client) CancelOrder(ctx context.Context, ref OrderRef) (*Order, error) 
 // ones. It leaves out stop orders that have not been triggered, except those of an
 // OCO pair.
 //
+// Nobitex does not document what happens if this fails halfway. So an error matches
+// ErrOutcomeUnknown whenever some orders may already be canceled, also if Nobitex
+// answered with a failure. Read OpenOrders then to see what is left.
+//
 // See the [Nobitex docs].
 //
 // [Nobitex docs]: https://apidocs.nobitex.ir/spot_trade/%D9%84%D8%BA%D9%88-%D8%AC%D9%85%D8%B9%DB%8C-%D8%B3%D9%81%D8%A7%D8%B1%D8%B4%D8%A7%D8%AA-%D9%82%D8%AF%DB%8C%D9%85%DB%8C
@@ -581,7 +585,9 @@ func (c *Client) CancelOrders(ctx context.Context, r CancelOrdersRequest) error 
 		SrcCurrency string  `json:"srcCurrency,omitempty"`
 		DstCurrency string  `json:"dstCurrency,omitempty"`
 	}{r.OlderThan.Hours(), r.Type, r.TradeType, r.SrcCurrency, r.DstCurrency}
-	_, err = fetch(ctx, c, "CancelOrders", write("/market/orders/cancel-old", body), func(w struct {
+	request := write("/market/orders/cancel-old", body)
+	request.bulk = true
+	_, err = fetch(ctx, c, "CancelOrders", request, func(w struct {
 		Status string `json:"status"`
 	}) (struct{}, error) {
 		return struct{}{}, wire.Require("status", w.Status)

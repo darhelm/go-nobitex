@@ -401,6 +401,51 @@ var privateReads = map[string]func(context.Context, *Client) error{
 	"WebSocketAuthParam": func(ctx context.Context, c *Client) error { _, err := c.WebSocketAuthParam(ctx); return err },
 }
 
+func TestOutcomeOfAFailedBulkCancel(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		status  int
+		body    string
+		unknown bool
+	}{
+		// These come before anything is canceled.
+		{"parameter", 400, `{"status":"failed","code":"ParseError"}`, false},
+		{"market", 200, `{"status":"failed","code":"InvalidMarketPair"}`, false},
+		{"not allowed to trade", 200, `{"status":"failed","code":"TradingUnavailable"}`, false},
+		{"feature", 200, `{"status":"failed","code":"FeatureUnavailable"}`, false},
+		{"unauthorized", 401, ``, false},
+		{"forbidden", 403, ``, false},
+		{"rate limit", 429, ``, false},
+
+		// These can come after some orders were canceled.
+		{"other code", 200, `{"status":"failed","code":"OrderNotCancellable"}`, true},
+		{"no code", 200, `{"status":"failed"}`, true},
+		{"bad request without a code", 400, ``, true},
+		{"conflict", 409, `{"status":"failed","code":"Conflict"}`, true},
+		{"parameter code with a server error", 500, `{"status":"failed","code":"ParseError"}`, true},
+		{"timeout of the server", 408, ``, true},
+		{"unreadable", 200, `<html>`, true},
+	} {
+		srv := replies(t, tt.status, tt.body)
+		c := newTestClient(t, Options{BaseURL: srv.URL, Token: "t"})
+		err := c.CancelOrders(t.Context(), CancelOrdersRequest{All: true})
+		if err == nil || errors.Is(err, ErrOutcomeUnknown) != tt.unknown || srv.count() != 1 {
+			t.Errorf("%s: unknown = %v, err = %v", tt.name, !tt.unknown, err)
+		}
+	}
+
+	// Nothing was sent.
+	srv := replies(t, 200, `{"status":"ok"}`)
+	for name, err := range map[string]error{
+		"local check":    newTestClient(t, Options{BaseURL: srv.URL, Token: "t"}).CancelOrders(t.Context(), CancelOrdersRequest{}),
+		"no credentials": newTestClient(t, Options{BaseURL: srv.URL}).CancelOrders(t.Context(), CancelOrdersRequest{All: true}),
+	} {
+		if err == nil || errors.Is(err, ErrOutcomeUnknown) || srv.count() != 0 {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}
+
 func TestWritesAreSentOnce(t *testing.T) {
 	for name, call := range writes {
 		for _, status := range []int{429, 500, 503} {
@@ -466,7 +511,7 @@ func TestDocumentedOrderErrors(t *testing.T) {
 			for name, call := range writes {
 				err := call(t.Context(), newTestClient(t, Options{BaseURL: srv.URL, Token: "t"}))
 				wantAPIError(t, err, status, code)
-				if errors.Is(err, ErrOutcomeUnknown) {
+				if errors.Is(err, ErrOutcomeUnknown) && name != "CancelOrders" { // see TestOutcomeOfAFailedBulkCancel
 					t.Errorf("%s: %s is a refusal, err = %v", name, code, err)
 				}
 				if errors.Is(err, ErrNotFound) != (code == "OrderNotFound") {
