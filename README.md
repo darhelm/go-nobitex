@@ -66,7 +66,8 @@ There are two other ways. Set only one of the three:
 - `Token` sends an existing session token. It lasts for 4 hours or 30 days, and the client cannot renew it.
 - `Username` and `Password` log in when needed, and again when the token expires. Set `TOTPSecret` if the account uses
   two-factor authentication. Nobitex documents that every login needs a solved captcha, so set `Captcha` to a function
-  that returns the answer. Without it, expect the login to be rejected.
+  that returns the answer. Without it, expect the login to be rejected. After a failed login, the client waits 30 seconds
+  before the next one.
 
 ## Endpoints
 
@@ -127,8 +128,9 @@ if err := client.Connect(ctx); err != nil {
 | `SubscribeMyTrades` | `private:trades#{param}` | `READ` | Your trades |
 
 - **Private channels.** Set `Options.API` to a `*nobitex.Client` with credentials.
-- **Reconnecting.** The client reconnects by itself and asks for the messages it missed. If they are gone, `OnError`
-  gets `ErrMessagesLost`.
+- **Reconnecting.** The client reconnects by itself and asks for the messages it missed. If they are gone, or the channel
+  keeps none, `OnError` gets `ErrMessagesLost`.
+- **First connection.** `Connect` tries once and returns the error. After that the client is closed, so create a new one.
 - **First message.** The server sends no snapshot when you subscribe. Data arrives with the next change.
 - **Unknown markets.** The server accepts a subscription to a market that does not exist and sends nothing.
 - **Handlers.** They run one at a time. If one blocks for about 8 seconds, the server closes the connection.
@@ -160,7 +162,7 @@ which also ends the retries.
 | `DialContext` | standard dialer | Opens the TCP connection |
 | `OnConnect` | none | Called after every connection |
 | `OnDisconnect` | none | Called when a connection is lost |
-| `OnError` | none | Receives rejected subscriptions, unreadable messages and failed reconnections |
+| `OnError` | none | Receives rejected subscriptions, unreadable or lost messages and failed reconnections |
 
 ## Error handling
 
@@ -177,11 +179,24 @@ case err != nil:
 }
 ```
 
-`errors.Is` also works with `ErrRateLimited`, `ErrNotFound`, `ErrNoCredentials` and the context errors.
+`errors.Is` also works with `ErrOutcomeUnknown`, `ErrRateLimited`, `ErrNotFound`, `ErrNoCredentials` and the context errors.
+A `*nobitex.DecodeError` means that a response is incomplete or unreadable.
 
-A `*nobitex.DecodeError` means that Nobitex accepted the request but its response is unreadable. After `PlaceOrder`, the
-order then probably exists. After a timeout, a network error or an HTTP status of 500 and more it may exist. Look it up with
-`Order` and its `ClientOrderID` before you try again.
+### When an order may exist
+
+An error of `PlaceOrder` that matches `ErrOutcomeUnknown` does not tell whether the order was placed. This happens after a
+timeout, a network error, HTTP 3xx, 408 or 5xx, and an unreadable response. After any other error there is no order.
+
+1. If the error is a `*nobitex.DecodeError` with an `OrderID`, read the order with `Order` and that ID.
+2. Otherwise search `Orders` for your `ClientOrderID`, with the status `OrdersAll` and the market of the order. Use a new
+   context, because the old one may have ended.
+3. Do not search with `Order` and the `ClientOrderID`. Nobitex looks among open orders only, so an order that was filled at
+   once is "not found".
+4. One search without a result is no proof, because the order can appear later. Search again after a few seconds.
+5. If you then send the order again, use the same `ClientOrderID`.
+
+Nobitex does not fully protect you from placing an order twice. It rejects a `ClientOrderID` only while an order with it is
+open, and an equal order only within 10 seconds. [EXAMPLES.md](EXAMPLES.md#place-an-order) has the code.
 
 ## Notes
 
@@ -191,7 +206,9 @@ order then probably exists. After a timeout, a network error or an HTTP status o
 - **Numbers.** Prices and amounts are strings with the exact digits. An empty string means no value.
 - **Rate limits.** Per minute: order book and depth 300, trades and candles 60, statistics 20, order status 300, cancel 90,
   bulk cancel, order list and trade list 30, balances 20. New orders: 300 in 10 minutes.
+- **Fees.** The fee of a buy is in the source currency, and that of a sell in the quote currency.
 - **Duplicate orders.** Nobitex rejects an equal order within 10 seconds, unless `AllowDuplicate` is set.
+- **Logging.** `Client` and the `Options` of both packages hide credentials when you print or log them.
 
 The live API differs from the official docs in these points:
 

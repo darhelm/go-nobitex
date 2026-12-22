@@ -98,6 +98,7 @@ Errors:
 |---|---|
 | `GoNobitexError` | removed |
 | `RequestError` | wrapped standard errors, and `DecodeError` for unreadable responses |
+| no equivalent | `ErrOutcomeUnknown`, if an order may have been placed, changed or canceled |
 | `APIError.Status`, `Detail`, `Fields` | part of `APIError.Message`; the raw response is in `APIError.Body` |
 | `APIError.StatusCode`, `Code`, `Message` | the same |
 
@@ -134,6 +135,9 @@ Go 1.25 or later is required.
 - The `stream` package for live data over WebSocket.
 - Retries for reads, a default timeout, a size limit for responses, and errors that work with `errors.Is`.
 - Checks of order values before anything is sent.
+- `ErrOutcomeUnknown` tells a lost response from a rejected order, and `DecodeError.OrderID` has the id of an order whose
+  response is incomplete.
+- Clients and options hide credentials when they are printed or logged.
 
 ### Fixed
 
@@ -144,6 +148,6 @@ Go 1.25 or later is required.
   orders instead of the open ones.
 - The list of your trades can be read. Before, it always failed.
 - Filters for wallets and trades are sent with their correct names.
-- Every login uses a new TOTP code, and concurrent calls share one login.
+- Every login uses a new TOTP code. Concurrent calls share one login, also when it fails.
 - Credentials are never sent to the target of a redirect.
 - Errors no longer lose the status when the response is an HTML page.

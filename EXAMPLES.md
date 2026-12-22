@@ -45,7 +45,7 @@ func levelValue(level nobitex.Level) (*big.Rat, error) {
 
 ## Place an order
 
-Set a client order ID, so that you can find the order again if the response gets lost:
+Use a new client order ID for every order, so that you can find the order again if the response gets lost:
 
 ```go
 func buy(ctx context.Context, client *nobitex.Client, id string) (*nobitex.Order, error) {
@@ -53,20 +53,50 @@ func buy(ctx context.Context, client *nobitex.Client, id string) (*nobitex.Order
 		SrcCurrency: "btc", DstCurrency: "usdt", Side: nobitex.SideBuy, Type: nobitex.OrderTypeLimit,
 		Amount: "0.001", Price: "40000", ClientOrderID: id,
 	})
-	var apiErr *nobitex.APIError
-	if err == nil || errors.As(err, &apiErr) && apiErr.StatusCode < 500 {
-		return order, err // placed, or rejected
+	if !errors.Is(err, nobitex.ErrOutcomeUnknown) {
+		return order, err // placed, or certainly not placed
 	}
 
-	// The order may exist. This finds it if it is still open.
-	lookup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	// The order may exist. The old context may have ended, so use a new one.
+	lookup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	if order, lookupErr := client.Order(lookup, nobitex.OrderRef{ClientOrderID: id}); lookupErr == nil {
-		return order, nil
+	for range 3 {
+		if found, findErr := findOrder(lookup, client, id); findErr == nil && found != nil {
+			return found, nil
+		}
+		select {
+		case <-time.After(5 * time.Second): // it can appear late
+		case <-lookup.Done():
+		}
 	}
-	return nil, err
+	return nil, err // still unknown
+}
+
+// findOrder looks through the newest orders of the market, also filled and canceled
+// ones. It returns nil if the order is not there.
+func findOrder(ctx context.Context, client *nobitex.Client, id string) (*nobitex.Order, error) {
+	for page := 1; page <= 3; page++ {
+		result, err := client.Orders(ctx, nobitex.OrdersQuery{
+			Status: nobitex.OrdersAll, SrcCurrency: "btc", DstCurrency: "usdt", Page: page,
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, order := range result.Orders {
+			if order.ClientOrderID == id {
+				return &order, nil
+			}
+		}
+		if !result.HasNext {
+			break
+		}
+	}
+	return nil, nil
 }
 ```
+
+If `buy` returns an error that matches `ErrOutcomeUnknown`, check your orders yourself before you call it again, and then use
+the same ID. Nobitex rejects an ID only while an order with it is open, so a second call can still buy twice.
 
 Buy with a take profit and a stop loss:
 
