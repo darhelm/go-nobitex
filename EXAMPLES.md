@@ -53,8 +53,8 @@ func buy(ctx context.Context, client *nobitex.Client, id string) (*nobitex.Order
 		SrcCurrency: "btc", DstCurrency: "usdt", Side: nobitex.SideBuy, Type: nobitex.OrderTypeLimit,
 		Amount: "0.001", Price: "40000", ClientOrderID: id,
 	})
-	if !errors.Is(err, nobitex.ErrOutcomeUnknown) {
-		return order, err // placed, or certainly not placed
+	if !mayExist(err) {
+		return order, err // placed, or this request placed nothing
 	}
 
 	// The order may exist. The old context may have ended, so use a new one.
@@ -70,6 +70,19 @@ func buy(ctx context.Context, client *nobitex.Client, id string) (*nobitex.Order
 		}
 	}
 	return nil, err // still unknown
+}
+
+// mayExist reports whether an order may exist after an error of PlaceOrder: the
+// one that was just sent, or an earlier one that makes it a duplicate.
+func mayExist(err error) bool {
+	var apiErr *nobitex.APIError
+	if errors.As(err, &apiErr) {
+		switch apiErr.Code {
+		case nobitex.CodeDuplicateClientOrderID, nobitex.CodeDuplicateOrder:
+			return true
+		}
+	}
+	return errors.Is(err, nobitex.ErrOutcomeUnknown)
 }
 
 // findOrder looks through the newest orders of the market, also filled and canceled
@@ -96,7 +109,8 @@ func findOrder(ctx context.Context, client *nobitex.Client, id string) (*nobitex
 ```
 
 If `buy` returns an error that matches `ErrOutcomeUnknown`, check your orders yourself before you call it again, and then use
-the same ID. Nobitex rejects an ID only while an order with it is open, so a second call can still buy twice.
+the same ID. Nobitex rejects an ID only while an order with it is open, so a second call can still buy twice. An error of the
+second call is about the second request only, so the first order can still exist.
 
 Buy with a take profit and a stop loss:
 

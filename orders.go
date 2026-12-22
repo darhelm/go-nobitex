@@ -440,7 +440,9 @@ func write(path string, body any) request {
 // placed twice: Nobitex rejects a ClientOrderID only while an order with it is
 // open, and an equal order only within 10 seconds.
 //
-// After any other error there is no order.
+// Any other error means that this request placed no order. It says nothing about
+// an order that you sent before. After CodeDuplicateClientOrderID and
+// CodeDuplicateOrder an earlier order probably exists, so look for it as above.
 //
 // See the [Nobitex docs].
 //

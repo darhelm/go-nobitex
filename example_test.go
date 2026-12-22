@@ -76,10 +76,10 @@ func ExampleClient_PlaceOrder() {
 	})
 	switch {
 	case errors.Is(err, nobitex.ErrOutcomeUnknown):
-		// Search Orders for the ClientOrderID before you try again.
+		// Search Orders for the ClientOrderID, see EXAMPLES.md.
 		fmt.Println("the order may exist:", err)
 	case err != nil:
-		fmt.Println("there is no order:", err)
+		fmt.Println("this request placed no order:", err)
 	default:
 		fmt.Println("placed:", order.ID, order.Status)
 	}

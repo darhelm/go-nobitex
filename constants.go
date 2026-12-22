@@ -31,6 +31,15 @@ const (
 	OrderStatusCanceled = "Canceled"
 )
 
+// Values of APIError.Code after which an earlier order probably exists, see
+// PlaceOrder.
+const (
+	// CodeDuplicateClientOrderID means that an open order has the ClientOrderID.
+	CodeDuplicateClientOrderID = "DuplicateClientOrderId"
+	// CodeDuplicateOrder means that an equal order was sent within 10 seconds.
+	CodeDuplicateOrder = "DuplicateOrder"
+)
+
 // Order filters for OrdersQuery.Status.
 const (
 	OrdersAll = "all"

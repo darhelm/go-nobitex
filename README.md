@@ -81,7 +81,7 @@ There are two other ways. Set only one of the three:
 | `Trades` | `GET /v2/trades/{symbol}` | No | Latest trades of a market |
 | `Tickers` | `GET /market/stats` | No | Prices and 24-hour statistics |
 | `Candles` | `GET /market/udf/history` | No | Price history of a market |
-| `Balances` | `POST /users/wallets/list` | `READ` | Balances of all your wallets |
+| `Balances` | `POST /users/wallets/list` | `READ` | Balances of one wallet type, `spot` by default |
 | `Balance` | `POST /users/wallets/balance` | `READ` | Balance of one currency |
 | `PlaceOrder` | `POST /market/orders/add` | `TRADE` | Place a limit, market or stop order |
 | `PlaceOCO` | `POST /market/orders/add` | `TRADE` | Place a pair of orders of which one is filled |
@@ -203,7 +203,8 @@ A `*nobitex.DecodeError` means that a response is incomplete or unreadable.
 ### When an order may exist
 
 An error of `PlaceOrder` that matches `ErrOutcomeUnknown` does not tell whether the order was placed. This happens after a
-timeout, a network error, HTTP 3xx, 408 or 5xx, and an unreadable response. After any other error there is no order.
+timeout, a network error, HTTP 3xx, 408 or 5xx, and an unreadable or contradictory response. Any other error means that this
+request placed no order. It says nothing about an order that you sent before.
 
 1. If the error is a `*nobitex.DecodeError` with an `OrderID`, read the order with `Order` and that ID.
 2. Otherwise search `Orders` for your `ClientOrderID`, with the status `OrdersAll` and the market of the order. Use a new
@@ -211,7 +212,9 @@ timeout, a network error, HTTP 3xx, 408 or 5xx, and an unreadable response. Afte
 3. Do not search with `Order` and the `ClientOrderID`. Nobitex looks among open orders only, so an order that was filled at
    once is "not found".
 4. One search without a result is no proof, because the order can appear later. Search again after a few seconds.
-5. If you then send the order again, use the same `ClientOrderID`.
+5. If you then send the order again, use the same `ClientOrderID`. An error of the second request does not mean that there is
+   no order. After the codes `CodeDuplicateClientOrderID` and `CodeDuplicateOrder` the first order probably exists, so search
+   for it again. After other errors it can exist too, for example if it blocks the balance that the second one needs.
 
 After an error of `CancelOrders` that matches `ErrOutcomeUnknown`, some orders may be canceled and others not. This can also
 be a failure that Nobitex reports itself. Read `OpenOrders` to see what is left.
