@@ -3,6 +3,7 @@ package nobitex
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -82,13 +83,118 @@ func TestAPIErrorBodyIsCapped(t *testing.T) {
 func TestRetryAfterValues(t *testing.T) {
 	now := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
 	for value, want := range map[string]time.Duration{
-		"7": 7 * time.Second, "0.5": 500 * time.Millisecond, "0": 0, "-3": 0, "soon": 0, "": 0, "NaN": 0, "1e300": 24 * time.Hour,
+		"7": 7 * time.Second, "0.5": 500 * time.Millisecond, "0": 0, "-3": 0, "soon": 0, "": 0, "NaN": 0,
+		"1e300": 24 * time.Hour, "1e400": 24 * time.Hour, "99999999999999999999999": 24 * time.Hour, "-1e400": 0,
 		"Tue, 22 Dec 2026 00:00:30 GMT": 30 * time.Second,
 		"Mon, 21 Dec 2026 00:00:30 GMT": 0,
 	} {
 		if got := parseRetryAfter(value, now); got != want {
 			t.Errorf("%q: got %v, want %v", value, got, want)
 		}
+	}
+}
+
+func TestOutcomeUnknown(t *testing.T) {
+	const incomplete = `{"status":"ok","order":{"id":77,"type":"buy"}}`
+	for _, tt := range []struct {
+		name    string
+		status  int
+		body    string
+		unknown bool
+		text    string // expected in the error
+		orderID int64
+	}{
+		{"redirect", 307, ``, true, "HTTP 307", 0},
+		{"timeout of the server", 408, ``, true, "HTTP 408", 0},
+		{"server error", 502, `<html>`, true, "HTTP 502", 0},
+		{"server error that says failed", 500, `{"status":"failed","code":"UnexpectedError"}`, true, "HTTP 500", 0},
+		{"no content", 204, ``, true, "may have taken effect", 0},
+		{"empty", 200, ``, true, "may have taken effect", 0},
+		{"page", 200, `<html>`, true, "may have taken effect", 0},
+		{"no status", 200, `{"order":` + placedOrder + `}`, true, "may have taken effect", 25},
+		{"null status", 200, `{"status":null,"order":` + placedOrder + `}`, true, "may have taken effect", 25},
+		{"other status", 200, `{"status":"accepted","order":` + placedOrder + `}`, true, "HTTP 200", 0},
+		{"ok without an order", 200, `{"status":"ok"}`, true, "was accepted", 0},
+		{"incomplete order", 200, incomplete, true, "was accepted, but the response cannot be read (order 77)", 77},
+		{"incomplete order, other layout", 200, "{ \"order\" : { \"type\":\"buy\", \"id\" : 77 },\n\"status\" : \"ok\" }", true, "was accepted", 77},
+		{"list of orders", 200, `{"status":"ok","orders":[{"id":27},{"id":28}]}`, true, "was accepted", 27},
+
+		{"refused", 200, `{"status":"failed","code":"SmallOrder"}`, false, "SmallOrder", 0},
+		{"bad request", 400, `{"status":"failed","code":"ParseError"}`, false, "ParseError", 0},
+		{"not allowed", 401, ``, false, "HTTP 401", 0},
+		{"rate limit", 429, ``, false, "HTTP 429", 0},
+	} {
+		srv := replies(t, tt.status, tt.body)
+		c := newTestClient(t, Options{BaseURL: srv.URL, Token: "t", MaxRetries: -1})
+		order, err := c.PlaceOrder(t.Context(), limitBuy)
+		if err == nil || order != nil {
+			t.Errorf("%s: got %+v, %v", tt.name, order, err)
+			continue
+		}
+		var decodeErr *DecodeError
+		errors.As(err, &decodeErr)
+		if errors.Is(err, ErrOutcomeUnknown) != tt.unknown || !strings.Contains(err.Error(), tt.text) ||
+			strings.Contains(err.Error(), "accepted,") != strings.Contains(tt.text, "accepted") {
+			t.Errorf("%s: unknown = %v, err = %v", tt.name, !tt.unknown, err)
+		}
+		if tt.orderID != 0 && (decodeErr == nil || decodeErr.OrderID != tt.orderID) {
+			t.Errorf("%s: err = %+v, want order %d", tt.name, decodeErr, tt.orderID)
+		}
+
+		// A read changes nothing, so its outcome does not matter.
+		if _, err := c.Order(t.Context(), OrderRef{ID: 1}); errors.Is(err, ErrOutcomeUnknown) {
+			t.Errorf("%s: a read gave %v", tt.name, err)
+		}
+	}
+}
+
+func TestOutcomeOfABrokenOffResponse(t *testing.T) {
+	for _, tt := range []struct {
+		body     string
+		accepted bool
+		orderID  int64
+	}{
+		{`{"status":"ok","order":{"id":77,"ty`, true, 77},
+		{`{"status":"ok","order":{"id":77`, true, 0}, // digits can be missing
+		{`{"status":"o`, false, 0},
+		{`{"order":{"status":"ok","id":77,`, false, 77},
+	} {
+		srv := newRecorder(t, func(w http.ResponseWriter, _ *http.Request, _ int) {
+			w.Header().Set("Content-Length", "1000")
+			_, _ = io.WriteString(w, tt.body)
+		})
+		_, err := newTestClient(t, Options{BaseURL: srv.URL, Token: "t"}).PlaceOrder(t.Context(), limitBuy)
+		var decodeErr *DecodeError
+		if !errors.As(err, &decodeErr) || !errors.Is(err, ErrOutcomeUnknown) || !errors.Is(err, io.ErrUnexpectedEOF) ||
+			decodeErr.OrderID != tt.orderID || strings.Contains(err.Error(), "was accepted") != tt.accepted {
+			t.Errorf("%s: err = %v", tt.body, err)
+		}
+	}
+
+	// The status is kept if the body of a refusal breaks off, and a 4xx is final.
+	srv := newRecorder(t, func(w http.ResponseWriter, _ *http.Request, _ int) {
+		w.Header().Set("Content-Length", "1000")
+		w.WriteHeader(400)
+		_, _ = io.WriteString(w, `{"status":"fa`)
+	})
+	_, err := newTestClient(t, Options{BaseURL: srv.URL}).do(t.Context(), readRequest)
+	if wantAPIError(t, err, 400, ""); srv.count() != 1 {
+		t.Errorf("%d requests, want 1", srv.count())
+	}
+}
+
+func TestOutcomeWhenNothingWasSent(t *testing.T) {
+	refused := replies(t, 502, "")
+	for name, opts := range map[string]Options{
+		"no credentials": {},
+		"failed login":   {BaseURL: refused.URL, Username: "u", Password: "p"},
+	} {
+		if _, err := newTestClient(t, opts).PlaceOrder(t.Context(), limitBuy); err == nil || errors.Is(err, ErrOutcomeUnknown) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+	if refused.count() != 1 || refused.last(t).Target != "/auth/login/" {
+		t.Errorf("sent %+v", refused.reqs)
 	}
 }
 

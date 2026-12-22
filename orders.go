@@ -15,7 +15,7 @@ import (
 )
 
 // Order is an order of the user. Values are in the quote currency, except the
-// amounts.
+// amounts and the fee.
 type Order struct {
 	ID            int64
 	ClientOrderID string // empty if none was set
@@ -34,12 +34,12 @@ type Order struct {
 	AveragePrice    string // of the matched amount
 	TotalPrice      string // value of the matched amount
 	TotalOrderPrice string // value of the whole order
-	Fee             string // so far
+	Fee             string // so far; a buy pays it in the source currency, a sell in the quote currency
 	Partial         bool   // filled in part
 
-	PairID     int64 // the other order of an OCO pair, or 0
-	StrategyID int64 // of the exit orders, or 0
-	CreatedAt  time.Time
+	PairID     int64     // the other order of an OCO pair, or 0
+	StrategyID int64     // of the exit orders, or 0
+	CreatedAt  time.Time // zero if Nobitex sent no readable time
 	ExitOrders []ExitOrderState
 
 	// Trades is only set by Orders and OpenOrders with WithTrades.
@@ -53,7 +53,7 @@ type OrderTrade struct {
 	Price  string
 	Amount string
 	Total  string
-	Fee    string
+	Fee    string // for a buy in the source currency, for a sell in the quote currency
 }
 
 // MyTrade is a trade of the user.
@@ -65,7 +65,7 @@ type MyTrade struct {
 	Price   string
 	Amount  string
 	Total   string
-	Fee     string
+	Fee     string // for a buy in the source currency, for a sell in the quote currency
 	Time    time.Time
 }
 
@@ -99,7 +99,8 @@ type OrderRequest struct {
 	StopPrice string
 
 	// ClientOrderID is your own id: up to 32 letters, digits and dashes, unique
-	// among your open orders. With it an order can be found again after a timeout.
+	// among your open orders. Use a new one for every order, so that you can find
+	// the order after an ErrOutcomeUnknown. See PlaceOrder.
 	ClientOrderID string
 
 	// AllowDuplicate turns off the check that rejects an equal order within 10
@@ -141,8 +142,9 @@ type OCORequest struct {
 	AllowDuplicate bool   // see OrderRequest
 }
 
-// OrderRef names an order by one of its ids. A ClientOrderID only finds open
-// orders.
+// OrderRef names an order by one of its ids. Nobitex looks for a ClientOrderID
+// among open orders only: an order that is already filled or canceled is "not
+// found". That does not mean that it was never placed. See PlaceOrder.
 type OrderRef struct {
 	ID            int64
 	ClientOrderID string
@@ -375,7 +377,11 @@ func (w wireOrder) convert() (Order, error) {
 	var marketErr, sideErr error
 	o.Symbol, marketErr = wire.PairSymbol(w.Market)
 	o.Side, sideErr = wire.Side(w.Type)
-	err := errors.Join(marketErr, sideErr, wire.Require("execution", o.Type, "status", o.Status, "amount", o.Amount))
+	err := errors.Join(marketErr, sideErr, wire.Require("execution", o.Type, "status", o.Status, "amount", o.Amount,
+		"matchedAmount", o.MatchedAmount, "unmatchedAmount", o.UnmatchedAmount))
+	if o.Type == OrderTypeLimit || o.Type == OrderTypeStopLimit {
+		err = errors.Join(err, wire.Require("price", o.Price))
+	}
 	if err != nil {
 		return Order{}, fmt.Errorf("order %d: %w", w.ID, err)
 	}
@@ -421,10 +427,20 @@ func write(path string, body any) request {
 	return request{method: http.MethodPost, path: path, body: body, private: true}
 }
 
-// PlaceOrder places an order and never repeats the request. After an APIError
-// with a StatusCode below 500 there is no order. After a timeout, a DecodeError or
-// a StatusCode of 500 and more it may exist: look for it with Order and its
-// ClientOrderID.
+// PlaceOrder places an order and never repeats the request.
+//
+// If the error matches ErrOutcomeUnknown, the order may exist, and it may even be
+// filled. Look for its ClientOrderID in the result of Orders, for this market and
+// with all statuses. Do not use Order for that, because it finds a ClientOrderID
+// only while the order is open. Use a new context if the old one has ended. If the
+// error is a DecodeError with an OrderID, Order finds the order by that id.
+//
+// A late order can still appear after the list was read. Before you send the order
+// again, check more than once, and use the same ClientOrderID. Even then it can be
+// placed twice: Nobitex rejects a ClientOrderID only while an order with it is
+// open, and an equal order only within 10 seconds.
+//
+// After any other error there is no order.
 //
 // See the [Nobitex docs].
 //
@@ -515,7 +531,8 @@ func (c *Client) EditExitOrder(ctx context.Context, orderID int64, exit *ExitOrd
 
 // CancelOrder cancels an open order and returns it. If the order belongs to an
 // OCO pair, both are canceled. An order that is already done is an APIError with
-// its status in the message.
+// its status in the message. After an ErrOutcomeUnknown, check the order with
+// Order and its ID, or cancel it again.
 //
 // See the [Nobitex docs].
 //
@@ -533,7 +550,8 @@ func (c *Client) CancelOrder(ctx context.Context, ref OrderRef) (*Order, error) 
 }
 
 // CancelOrders cancels all active orders that match r. Nobitex does not say which
-// ones, and leaves out stop orders that have not been triggered.
+// ones. It leaves out stop orders that have not been triggered, except those of an
+// OCO pair.
 //
 // See the [Nobitex docs].
 //
@@ -571,7 +589,8 @@ func (c *Client) CancelOrders(ctx context.Context, r CancelOrdersRequest) error 
 	return err
 }
 
-// Order returns one order.
+// Order returns one order. With a ClientOrderID it finds open orders only, see
+// OrderRef.
 //
 // See the [Nobitex docs].
 //
@@ -645,7 +664,7 @@ func (c *Client) orders(ctx context.Context, op string, q OrdersQuery) (*OrderPa
 	r.private = true
 	return fetch(ctx, c, op, r, func(w struct {
 		Orders  []wireOrder `json:"orders"`
-		HasNext bool        `json:"hasNext"`
+		HasNext *bool       `json:"hasNext"`
 	}) (*OrderPage, error) {
 		if w.Orders == nil {
 			return nil, errors.New("orders is missing")
@@ -654,7 +673,11 @@ func (c *Client) orders(ctx context.Context, op string, q OrdersQuery) (*OrderPa
 		if err != nil {
 			return nil, err
 		}
-		return &OrderPage{orders, w.HasNext}, nil
+		hasNext, err := wire.Flag("hasNext", w.HasNext)
+		if err != nil {
+			return nil, err
+		}
+		return &OrderPage{orders, hasNext}, nil
 	})
 }
 
@@ -703,7 +726,7 @@ type wireMyTrades struct {
 		Fee       wire.Decimal   `json:"fee"`
 		Timestamp wire.Timestamp `json:"timestamp"`
 	} `json:"trades"`
-	HasNext bool `json:"hasNext"`
+	HasNext *bool `json:"hasNext"`
 }
 
 func (w wireMyTrades) convert() (*TradePage, error) {
@@ -720,5 +743,9 @@ func (w wireMyTrades) convert() (*TradePage, error) {
 		}
 		trades[i] = MyTrade{t.ID, t.OrderID, symbol, side, string(t.Price), string(t.Amount), string(t.Total), string(t.Fee), t.Timestamp.Time}
 	}
-	return &TradePage{trades, w.HasNext}, nil
+	hasNext, err := wire.Flag("hasNext", w.HasNext)
+	if err != nil {
+		return nil, err
+	}
+	return &TradePage{trades, hasNext}, nil
 }

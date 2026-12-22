@@ -301,7 +301,9 @@ func (c *Client) Tickers(ctx context.Context, q TickersQuery) (map[string]Ticker
 			if err != nil {
 				return nil, err
 			}
-			tickers[symbol] = newTicker(t)
+			if tickers[symbol], err = newTicker(t); err != nil {
+				return nil, fmt.Errorf("%s: %w", symbol, err)
+			}
 		}
 		return tickers, nil
 	})
@@ -311,9 +313,10 @@ type wireStats struct {
 	Stats map[string]wire.Ticker `json:"stats"`
 }
 
-func newTicker(w wire.Ticker) Ticker {
+func newTicker(w wire.Ticker) (Ticker, error) {
+	isClosed, err := wire.Flag("isClosed", w.IsClosed)
 	return Ticker{
-		IsClosed:     w.IsClosed,
+		IsClosed:     isClosed,
 		ClosedReason: w.ClosedReason,
 		BestSell:     string(w.BestSell),
 		BestBuy:      string(w.BestBuy),
@@ -326,7 +329,7 @@ func newTicker(w wire.Ticker) Ticker {
 		DayOpen:      string(w.DayOpen),
 		DayClose:     string(w.DayClose),
 		DayChange:    string(w.DayChange),
-	}
+	}, err
 }
 
 // Candles returns the price history of a market, oldest first. The resolution is

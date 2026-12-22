@@ -279,15 +279,18 @@ func (c *Client) SubscribeTickers(handler func(map[string]nobitex.Ticker)) (*Sub
 			if err != nil {
 				return nil, err
 			}
-			tickers[symbol], _ = newTicker(t)
+			if tickers[symbol], err = newTicker(t); err != nil {
+				return nil, fmt.Errorf("%s: %w", symbol, err)
+			}
 		}
 		return tickers, nil
 	})
 }
 
 func newTicker(w wire.Ticker) (nobitex.Ticker, error) {
+	isClosed, err := wire.Flag("isClosed", w.IsClosed)
 	return nobitex.Ticker{
-		IsClosed:     w.IsClosed,
+		IsClosed:     isClosed,
 		ClosedReason: w.ClosedReason,
 		BestSell:     string(w.BestSell),
 		BestBuy:      string(w.BestBuy),
@@ -300,7 +303,7 @@ func newTicker(w wire.Ticker) (nobitex.Ticker, error) {
 		DayOpen:      string(w.DayOpen),
 		DayClose:     string(w.DayClose),
 		DayChange:    string(w.DayChange),
-	}, nil
+	}, err
 }
 
 // private builds the name of a private channel. This needs a REST request.
@@ -328,27 +331,27 @@ func (c *Client) SubscribeMyOrders(ctx context.Context, handler func(OrderUpdate
 }
 
 type wireOrderUpdate struct {
-	OrderID        int64           `json:"orderId"`
-	ClientOrderID  string          `json:"clientOrderId"`
-	SrcCurrency    string          `json:"srcCurrency"`
-	DstCurrency    string          `json:"dstCurrency"`
-	Side           string          `json:"side"`
-	OrderType      string          `json:"orderType"`
-	MarketType     string          `json:"marketType"`
-	Status         string          `json:"status"`
-	Price          wire.OrderPrice `json:"price"`
-	Param1         wire.Decimal    `json:"param1"`
-	Amount         wire.Decimal    `json:"amount"`
-	FilledAmount   wire.Decimal    `json:"filledAmount"`
-	AvgFilledPrice wire.Decimal    `json:"avgFilledPrice"`
-	Fee            wire.Decimal    `json:"fee"`
-	EventTime      wire.Millis     `json:"eventTime"`
-	LastFillTime   wire.Millis     `json:"lastFillTime"`
-	TradeID        int64           `json:"tradeId"`
-	TradePrice     wire.Decimal    `json:"tradePrice"`
-	TradeAmount    wire.Decimal    `json:"tradeAmount"`
-	Code           string          `json:"code"`
-	Message        string          `json:"message"`
+	OrderID        int64            `json:"orderId"`
+	ClientOrderID  string           `json:"clientOrderId"`
+	SrcCurrency    string           `json:"srcCurrency"`
+	DstCurrency    string           `json:"dstCurrency"`
+	Side           string           `json:"side"`
+	OrderType      string           `json:"orderType"`
+	MarketType     string           `json:"marketType"`
+	Status         string           `json:"status"`
+	Price          wire.OrderPrice  `json:"price"`
+	Param1         wire.Decimal     `json:"param1"`
+	Amount         wire.Decimal     `json:"amount"`
+	FilledAmount   wire.Decimal     `json:"filledAmount"`
+	AvgFilledPrice wire.Decimal     `json:"avgFilledPrice"`
+	Fee            wire.Decimal     `json:"fee"`
+	EventTime      wire.LooseMillis `json:"eventTime"`
+	LastFillTime   wire.LooseMillis `json:"lastFillTime"`
+	TradeID        int64            `json:"tradeId"`
+	TradePrice     wire.Decimal     `json:"tradePrice"`
+	TradeAmount    wire.Decimal     `json:"tradeAmount"`
+	Code           string           `json:"code"`
+	Message        string           `json:"message"`
 }
 
 func (w wireOrderUpdate) convert() (OrderUpdate, error) {
@@ -393,24 +396,25 @@ func (c *Client) SubscribeMyTrades(ctx context.Context, handler func(MyTrade)) (
 		return nil, err
 	}
 	return subscribe(c, channel, handler, func(w struct {
-		ID          int64        `json:"id"`
-		OrderID     int64        `json:"orderId"`
-		SrcCurrency string       `json:"srcCurrency"`
-		DstCurrency string       `json:"dstCurrency"`
-		Type        string       `json:"type"`
-		Price       wire.Decimal `json:"price"`
-		Amount      wire.Decimal `json:"amount"`
-		Total       wire.Decimal `json:"total"`
-		Fee         wire.Decimal `json:"fee"`
-		Time        wire.Millis  `json:"time"`
-		IsMaker     bool         `json:"isMaker"`
+		ID          int64            `json:"id"`
+		OrderID     int64            `json:"orderId"`
+		SrcCurrency string           `json:"srcCurrency"`
+		DstCurrency string           `json:"dstCurrency"`
+		Type        string           `json:"type"`
+		Price       wire.Decimal     `json:"price"`
+		Amount      wire.Decimal     `json:"amount"`
+		Total       wire.Decimal     `json:"total"`
+		Fee         wire.Decimal     `json:"fee"`
+		Time        wire.LooseMillis `json:"time"`
+		IsMaker     *bool            `json:"isMaker"`
 	}) (MyTrade, error) {
 		side, err := wire.Side(w.Type)
 		trade := nobitex.MyTrade{
 			ID: w.ID, OrderID: w.OrderID, Symbol: wire.Symbol(w.SrcCurrency, w.DstCurrency), Side: side,
 			Price: string(w.Price), Amount: string(w.Amount), Total: string(w.Total), Fee: string(w.Fee), Time: w.Time.Time,
 		}
-		return MyTrade{trade, w.IsMaker}, errors.Join(err, requireTime(w.Time.Time),
+		isMaker, flagErr := wire.Flag("isMaker", w.IsMaker)
+		return MyTrade{trade, isMaker}, errors.Join(err, flagErr,
 			wire.Require("srcCurrency", w.SrcCurrency, "dstCurrency", w.DstCurrency, "price", trade.Price, "amount", trade.Amount))
 	})
 }

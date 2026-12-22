@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -18,7 +19,8 @@ var (
 	ErrNoCredentials = errors.New("no credentials")
 
 	// ErrUnauthorized matches HTTP 401: the credentials are wrong or expired,
-	// or the API key lacks the permission.
+	// or the API key lacks the permission. It also matches a login that Nobitex
+	// rejected with HTTP 403.
 	ErrUnauthorized = errors.New("unauthorized")
 
 	// ErrRateLimited matches HTTP 429. See APIError.RetryAfter.
@@ -26,6 +28,13 @@ var (
 
 	// ErrNotFound matches HTTP 404 and the code OrderNotFound.
 	ErrNotFound = errors.New("not found")
+
+	// ErrOutcomeUnknown matches an error of a method that places, changes or
+	// cancels orders, if it does not tell whether Nobitex did it: after a network
+	// error or timeout, HTTP 3xx, 408 and 5xx, and a response that is unreadable
+	// or incomplete. Look at your orders before you do anything else, see
+	// PlaceOrder.
+	ErrOutcomeUnknown = errors.New("outcome unknown")
 
 	errTooLarge = fmt.Errorf("the response is larger than %d bytes", maxResponseBytes)
 )
@@ -51,8 +60,11 @@ type APIError struct {
 	// the same endpoint. It is zero if Nobitex did not say.
 	RetryAfter time.Duration
 
-	// Body is the start of the response, at most 4 KiB.
+	// Body is the start of the response, at most 4 KiB. It is empty if the
+	// response can hold a secret.
 	Body []byte
+
+	unknown bool // matches ErrOutcomeUnknown
 }
 
 func (e *APIError) Error() string {
@@ -62,7 +74,7 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("HTTP %d: %s: %s", e.StatusCode, e.Code, e.Message)
 }
 
-// Is reports whether e matches ErrUnauthorized, ErrRateLimited or ErrNotFound.
+// Is matches ErrUnauthorized, ErrRateLimited, ErrNotFound and ErrOutcomeUnknown.
 func (e *APIError) Is(target error) bool {
 	switch target {
 	case ErrUnauthorized:
@@ -71,63 +83,118 @@ func (e *APIError) Is(target error) bool {
 		return e.StatusCode == http.StatusTooManyRequests || e.Code == "TooManyRequests"
 	case ErrNotFound:
 		return e.StatusCode == http.StatusNotFound || e.Code == "OrderNotFound"
+	case ErrOutcomeUnknown:
+		return e.unknown
 	}
 	return false
 }
 
-// DecodeError means that Nobitex answered with success, but the response could
-// not be read. After PlaceOrder or a cancel, the change was probably made: look
-// it up before sending the request again.
+// DecodeError means that Nobitex answered with a 2xx status, but the response is
+// incomplete or cannot be read. It matches ErrOutcomeUnknown after a request that
+// changes something.
 type DecodeError struct {
+	// OrderID is the id of the order in the response to a request that changes
+	// something, or 0 if it has none. After PlaceOCO it is the id of the first
+	// order, and after ReplaceOrder that of the new one.
+	OrderID int64
+
 	// Body is the start of the response, at most 64 KiB. It is empty if
 	// the response can hold a secret.
 	Body []byte
 	Err  error
 
-	write bool
+	write    bool
+	accepted bool // the status "ok" was read
 }
 
 func (e *DecodeError) Error() string {
-	if e.write {
-		return fmt.Sprintf("the request was accepted and may have taken effect, but the response cannot be read: %v", e.Err)
+	var text string
+	switch {
+	case e.accepted:
+		text = "the request was accepted, but the response cannot be read"
+	case e.write:
+		text = "the request may have taken effect, but the response cannot be read"
+	default:
+		text = "the response cannot be read"
 	}
-	return fmt.Sprintf("the response cannot be read: %v", e.Err)
+	if e.OrderID != 0 {
+		text += fmt.Sprintf(" (order %d)", e.OrderID)
+	}
+	return fmt.Sprintf("%s: %v", text, e.Err)
 }
 
 func (e *DecodeError) Unwrap() error { return e.Err }
 
+// Is matches ErrOutcomeUnknown.
+func (e *DecodeError) Is(target error) bool { return target == ErrOutcomeUnknown && e.write }
+
 func newDecodeError(r request, body []byte, err error) *DecodeError {
-	e := &DecodeError{Err: err, write: !r.retry && !r.sensitive}
+	e := &DecodeError{Err: err, write: r.changes()}
+	if e.write {
+		e.accepted = startsOK.Match(body) || isOK(readStatus(body))
+		if m := orderID.FindSubmatch(body); m != nil {
+			e.OrderID, _ = strconv.ParseInt(string(m[1]), 10, 64)
+		}
+	}
 	if !r.sensitive {
 		e.Body = bytes.Clone(body[:min(len(body), maxDecodeBody)])
 	}
 	return e
 }
 
-// isFailure reports whether a body sent with a 2xx status has a top-level
-// "status" that is not a success.
-func isFailure(body []byte) bool {
+// These also work for a body that breaks off. The id must be followed by another
+// character, because its last digits could be missing.
+var (
+	startsOK = regexp.MustCompile(`^\s*\{\s*"status"\s*:\s*"ok"`)
+	orderID  = regexp.MustCompile(`"orders?"\s*:\s*\[?\s*\{[^{}]*?"id"\s*:\s*([0-9]+)[\s,}]`)
+)
+
+// lostError is a network error after which a request may have taken effect.
+type lostError struct{ error }
+
+func (e lostError) Error() string        { return e.error.Error() + " (the request may have taken effect)" }
+func (e lostError) Unwrap() error        { return e.error }
+func (e lostError) Is(target error) bool { return target == ErrOutcomeUnknown }
+
+// readStatus returns the top-level "status" of a body, or nil.
+func readStatus(body []byte) any {
 	if bytes.HasPrefix(body, []byte(`{"status":"ok"`)) {
-		return false // the usual case, without decoding the body twice
+		return "ok" // the usual case, without decoding the body twice
 	}
 	var envelope struct {
 		Status any `json:"status"`
 	}
 	if json.Unmarshal(body, &envelope) != nil {
-		return false
+		return nil
 	}
-	status, isText := envelope.Status.(string)
-	return isText && status != "ok" && status != "success"
+	return envelope.Status
+}
+
+func isOK(status any) bool { return status == "ok" || status == "success" }
+
+// isFailure reports whether a body sent with a 2xx status has a text as its
+// status that is not a success.
+func isFailure(body []byte) bool {
+	status := readStatus(body)
+	_, isText := status.(string)
+	return isText && !isOK(status)
 }
 
 // newAPIError reads the known error formats from any body, JSON or not.
-func newAPIError(resp *http.Response, body []byte) *APIError {
-	e := &APIError{
-		StatusCode: resp.StatusCode,
-		Body:       bytes.Clone(body[:min(len(body), maxErrorBody)]),
+func newAPIError(r request, resp *http.Response, body []byte) *APIError {
+	e := &APIError{StatusCode: resp.StatusCode}
+	if !r.sensitive {
+		e.Body = errorBody(body)
+	}
+	if r.changes() {
+		refused := resp.StatusCode/100 == 4 && resp.StatusCode != http.StatusRequestTimeout ||
+			resp.StatusCode/100 == 2 && readStatus(body) == "failed"
+		e.unknown = !refused
 	}
 	var fields map[string]any
-	_ = json.Unmarshal(body, &fields) // other bodies have no fields
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	_ = decoder.Decode(&fields) // other bodies have no fields
 	text := func(key string) string {
 		v := fields[key]
 		if list, ok := v.([]any); ok && len(list) > 0 {
@@ -136,8 +203,8 @@ func newAPIError(resp *http.Response, body []byte) *APIError {
 		switch v := v.(type) {
 		case string:
 			return v
-		case float64:
-			return strconv.FormatFloat(v, 'f', -1, 64)
+		case json.Number:
+			return v.String()
 		}
 		return ""
 	}
@@ -164,11 +231,14 @@ func newAPIError(resp *http.Response, body []byte) *APIError {
 	return e
 }
 
+func errorBody(body []byte) []byte { return bytes.Clone(body[:min(len(body), maxErrorBody)]) }
+
 // parseRetryAfter reads seconds or an HTTP date. It returns 0 for anything else.
 func parseRetryAfter(s string, now time.Time) time.Duration {
 	const limit = 24 * time.Hour
 	s = strings.TrimSpace(s)
-	if n, err := strconv.ParseFloat(s, 64); err == nil {
+	// A number that is out of range is read as infinite.
+	if n, err := strconv.ParseFloat(s, 64); err == nil || errors.Is(err, strconv.ErrRange) {
 		if n > 0 {
 			return time.Duration(min(n, limit.Seconds()) * float64(time.Second))
 		}

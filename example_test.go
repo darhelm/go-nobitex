@@ -74,12 +74,12 @@ func ExampleClient_PlaceOrder() {
 		Price:         "40000",
 		ClientOrderID: "my-order-1",
 	})
-	var apiErr *nobitex.APIError
 	switch {
-	case errors.As(err, &apiErr) && apiErr.StatusCode < 500:
-		fmt.Println("rejected:", apiErr.Code, apiErr.Message)
-	case err != nil:
+	case errors.Is(err, nobitex.ErrOutcomeUnknown):
+		// Search Orders for the ClientOrderID before you try again.
 		fmt.Println("the order may exist:", err)
+	case err != nil:
+		fmt.Println("there is no order:", err)
 	default:
 		fmt.Println("placed:", order.ID, order.Status)
 	}

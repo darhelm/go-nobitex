@@ -46,7 +46,7 @@ func TestNewClientZeroOptions(t *testing.T) {
 }
 
 func TestNewClientBadBaseURL(t *testing.T) {
-	for _, bad := range []string{"apiv2.nobitex.ir", "ftp://x", "https://", "://", "https://x/?a=1", "https://x/#a", "https://u:p@x"} {
+	for _, bad := range []string{"apiv2.nobitex.ir", "ftp://x", "https://", "://", "https://x/?a=1", "https://x/#a", "https://u:p@x", "https://x?", "https://x#", "https://x/?", "https://x/#"} {
 		if _, err := NewClient(Options{BaseURL: bad}); err == nil {
 			t.Errorf("%q: want an error", bad)
 		} else if strings.Contains(err.Error(), "u:p") {
@@ -212,6 +212,16 @@ func TestLongRetryAfterIsReturned(t *testing.T) {
 	}
 }
 
+func TestRetryAfterOverflowIsTooLong(t *testing.T) {
+	for _, body := range []string{`{"backOff":1e400}`, `{"backOff":"1e400"}`, `{"backOff":99999999999999999999999}`} {
+		srv := replies(t, 429, body)
+		_, err := newTestClient(t, Options{BaseURL: srv.URL}).do(t.Context(), readRequest)
+		if got := wantAPIError(t, err, 429, ""); got.RetryAfter != 24*time.Hour || srv.count() != 1 {
+			t.Errorf("%s: RetryAfter = %v after %d requests", body, got.RetryAfter, srv.count())
+		}
+	}
+}
+
 func TestNoRetryWhenNotRead(t *testing.T) {
 	for _, status := range []int{429, 500, 503} {
 		srv := replies(t, status, `{}`)
@@ -257,7 +267,7 @@ func TestResponseTooLarge(t *testing.T) {
 	}
 }
 
-func TestTruncatedResponseToWriteSaysItMayHaveWorked(t *testing.T) {
+func TestTruncatedResponseToWriteIsKept(t *testing.T) {
 	srv := newRecorder(t, func(w http.ResponseWriter, _ *http.Request, _ int) {
 		w.Header().Set("Content-Length", "100")
 		_, _ = io.WriteString(w, `{"status":"ok","order":{"id":77,`)
@@ -268,7 +278,7 @@ func TestTruncatedResponseToWriteSaysItMayHaveWorked(t *testing.T) {
 	if !errors.As(err, &decodeErr) || !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Fatalf("err = %v", err)
 	}
-	if !strings.Contains(string(decodeErr.Body), `"id":77`) || !strings.Contains(err.Error(), "may have taken effect") {
+	if !strings.Contains(string(decodeErr.Body), `"id":77`) || decodeErr.OrderID != 77 || !strings.Contains(err.Error(), "was accepted") {
 		t.Errorf("err = %v, body = %s", err, decodeErr.Body)
 	}
 	if srv.count() != 1 {

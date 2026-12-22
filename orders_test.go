@@ -417,7 +417,7 @@ func TestWritesAreSentOnce(t *testing.T) {
 		srv := newRecorder(t, func(http.ResponseWriter, *http.Request, int) { <-release })
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 		err := call(ctx, newTestClient(t, Options{BaseURL: srv.URL, Token: "t"}))
-		if !errors.Is(err, context.DeadlineExceeded) || srv.count() != 1 {
+		if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrOutcomeUnknown) || srv.count() != 1 {
 			t.Errorf("%s: timeout: err = %v after %d requests", name, err, srv.count())
 		}
 		cancel()
@@ -425,7 +425,7 @@ func TestWritesAreSentOnce(t *testing.T) {
 
 		// The connection breaks.
 		srv = newRecorder(t, func(http.ResponseWriter, *http.Request, int) { panic(http.ErrAbortHandler) })
-		if err := call(t.Context(), newTestClient(t, Options{BaseURL: srv.URL, Token: "t"})); err == nil || srv.count() != 1 {
+		if err := call(t.Context(), newTestClient(t, Options{BaseURL: srv.URL, Token: "t"})); !errors.Is(err, ErrOutcomeUnknown) || srv.count() != 1 {
 			t.Errorf("%s: broken connection: err = %v after %d requests", name, err, srv.count())
 		}
 	}
@@ -466,6 +466,9 @@ func TestDocumentedOrderErrors(t *testing.T) {
 			for name, call := range writes {
 				err := call(t.Context(), newTestClient(t, Options{BaseURL: srv.URL, Token: "t"}))
 				wantAPIError(t, err, status, code)
+				if errors.Is(err, ErrOutcomeUnknown) {
+					t.Errorf("%s: %s is a refusal, err = %v", name, code, err)
+				}
 				if errors.Is(err, ErrNotFound) != (code == "OrderNotFound") {
 					t.Errorf("%s: %s: errors.Is(err, ErrNotFound) = %v", name, code, errors.Is(err, ErrNotFound))
 				}
@@ -493,11 +496,11 @@ func TestUnreadableAnswerToWriteIsNotARejection(t *testing.T) {
 				decodeErr *DecodeError
 				apiErr    *APIError
 			)
-			if !errors.As(err, &decodeErr) || errors.As(err, &apiErr) {
+			if !errors.As(err, &decodeErr) || errors.As(err, &apiErr) || !errors.Is(err, ErrOutcomeUnknown) {
 				t.Errorf("%s: %s: err = %v, want a *DecodeError", name, body, err)
 				continue
 			}
-			if string(decodeErr.Body) != body || !strings.Contains(err.Error(), "may have taken effect") || srv.count() != 1 {
+			if string(decodeErr.Body) != body || srv.count() != 1 {
 				t.Errorf("%s: %s: err = %v, body = %s, %d requests", name, body, err, decodeErr.Body, srv.count())
 			}
 		}
@@ -509,22 +512,25 @@ func TestUnreadableListsAreErrors(t *testing.T) {
 		if !strings.Contains(listedOrder, old) {
 			t.Fatalf("%s is not in the order", old)
 		}
-		return `{"status":"ok","order":` + strings.Replace(listedOrder, old, new, 1) + `,"orders":[` + strings.Replace(listedOrder, old, new, 1) + `]}`
+		return `{"status":"ok","order":` + strings.Replace(listedOrder, old, new, 1) + `,"hasNext":false,"orders":[` + strings.Replace(listedOrder, old, new, 1) + `]}`
 	}
 	trade := `{"id":1,"orderId":2,"market":"USDT-RLS","timestamp":"2022-07-05T09:57:38+00:00","type":"sell","price":"1","amount":"2","total":"2","fee":"0"}`
 	bodies := map[string][]string{
 		"Orders": {`{"status":"ok","orders":null}`, `{"status":"ok","orders":{}}`, replace(`"amount":"0.0123"`, `"amount":null`),
 			replace(`"price":"9750.01"`, `"price":""`), replace(`"id":173546223,`, ``), replace(`"type":"sell"`, `"type":"hold"`),
-			replace(`"status":"Active",`, ``), replace(`2020-07-15T11:32:38.326809+00:00`, `yesterday`)},
-		"MyTrades": {`{"status":"ok","trades":null}`, `{"status":"ok","trades":[{}]}`,
-			`{"status":"ok","trades":[` + strings.Replace(trade, `"1"`, `"x"`, 1) + `]}`,
-			`{"status":"ok","trades":[` + strings.Replace(trade, `"price":"1",`, ``, 1) + `]}`},
+			replace(`"status":"Active",`, ``), replace(`"price":"9750.01",`, ``), replace(`"matchedAmount":"0.001",`, ``),
+			replace(`"unmatchedAmount":"0.0113",`, ``)},
+		"MyTrades": {`{"status":"ok","trades":null,"hasNext":false}`, `{"status":"ok","trades":[{}],"hasNext":false}`,
+			`{"status":"ok","hasNext":false,"trades":[` + strings.Replace(trade, `"1"`, `"x"`, 1) + `]}`,
+			`{"status":"ok","hasNext":false,"trades":[` + strings.Replace(trade, `"price":"1",`, ``, 1) + `]}`,
+			`{"status":"ok","trades":[]}`},
 		"Balances":           {`{"status":"ok","wallets":null}`, `{"status":"ok","wallets":[{"id":1}]}`, `{"status":"ok","wallets":[{"id":1,"currency":"btc","balance":"x"}]}`},
 		"Balance":            {`{"status":"ok","balance":null}`, `{"status":"ok","balance":""}`},
 		"WebSocketToken":     {`{"status":"ok","token":""}`},
 		"WebSocketAuthParam": {`{"status":"ok","profile":{}}`},
 	}
 	bodies["Order"] = bodies["Orders"][2:]
+	bodies["Orders"] = append(bodies["Orders"], `{"status":"ok","orders":[]}`) // are there more pages?
 	bodies["OpenOrders"] = bodies["Orders"]
 	for name, call := range privateReads {
 		for _, body := range append(slices.Clone(bodies[name]), `{"status":"ok"}`, `null`, `[]`, ``) {
@@ -534,6 +540,17 @@ func TestUnreadableListsAreErrors(t *testing.T) {
 			if !errors.As(err, &decodeErr) || strings.Contains(err.Error(), "taken effect") {
 				t.Errorf("%s: %s: err = %v, want a *DecodeError", name, body, err)
 			}
+		}
+	}
+}
+
+func TestOddTimesDoNotHideOrders(t *testing.T) {
+	for _, odd := range []string{`"yesterday"`, `null`, `1797897709`, `{}`} {
+		order := strings.Replace(listedOrder, `"2020-07-15T11:32:38.326809+00:00"`, odd, 1)
+		c, _ := servePrivate(t, `{"status":"ok","orders":[`+order+`,`+placedOrder+`],"hasNext":false}`)
+		page, err := c.Orders(t.Context(), OrdersQuery{})
+		if err != nil || len(page.Orders) != 2 || page.Orders[0].ID != 173546223 || !page.Orders[0].CreatedAt.IsZero() || page.Orders[1].CreatedAt.IsZero() {
+			t.Errorf("%s: got %+v, %v", odd, page, err)
 		}
 	}
 }

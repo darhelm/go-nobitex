@@ -69,7 +69,8 @@ type Options struct {
 	Token string
 
 	// Username and Password log in when a private method is first called, and
-	// again when the token expires.
+	// again when the token expires. After a failed login, private methods return
+	// its error for 30 seconds before they try again.
 	Username string
 	Password string
 
@@ -111,7 +112,7 @@ func NewClient(opts Options) (*Client, error) {
 	}
 	base, err := url.Parse(c.baseURL)
 	if err != nil || base.Scheme != "https" && base.Scheme != "http" || base.Host == "" ||
-		base.User != nil || base.RawQuery != "" || base.Fragment != "" {
+		base.User != nil || strings.ContainsAny(c.baseURL, "?#") {
 		return nil, errors.New("nobitex: BaseURL must be an http or https URL with a host and an optional path")
 	}
 
@@ -167,6 +168,9 @@ type request struct {
 	sensitive bool // the response holds a secret and is kept out of errors
 }
 
+// changes reports whether r places, changes or cancels something.
+func (r request) changes() bool { return r.private && !r.retry }
+
 // unmarshal reads a response to r.
 func (r request) unmarshal(body []byte, target any) error {
 	err := json.Unmarshal(body, target)
@@ -188,9 +192,12 @@ func fetch[W, T any](ctx context.Context, c *Client, op string, r request, conve
 		if err = r.unmarshal(body, &wire); err == nil {
 			result, err = convert(wire)
 		}
+		if err == nil && r.changes() && !isOK(readStatus(body)) {
+			err = errors.New("it has no status")
+		}
 		if apiErr, ok := err.(*APIError); ok { // a failure that only convert can see
 			apiErr.StatusCode = http.StatusOK
-			apiErr.Body = bytes.Clone(body[:min(len(body), maxErrorBody)])
+			apiErr.Body = errorBody(body)
 		} else if err != nil {
 			err = newDecodeError(r, body, err)
 		}
@@ -307,7 +314,11 @@ func (c *Client) send(req *http.Request, r request) (body []byte, retryable bool
 		if errors.As(err, &urlErr) {
 			err = urlErr.Err // without the URL and its query
 		}
-		return nil, true, fmt.Errorf("sending the request: %w", err)
+		err = fmt.Errorf("sending the request: %w", err)
+		if r.changes() {
+			err = lostError{err}
+		}
+		return nil, true, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -320,7 +331,7 @@ func (c *Client) send(req *http.Request, r request) (body []byte, retryable bool
 
 	if resp.StatusCode/100 != 2 {
 		retryable := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
-		return nil, retryable, newAPIError(resp, body)
+		return nil, retryable, newAPIError(r, resp, body)
 	}
 	if readErr != nil {
 		return nil, true, newDecodeError(r, body, readErr)
@@ -329,7 +340,7 @@ func (c *Client) send(req *http.Request, r request) (body []byte, retryable bool
 		return nil, false, newDecodeError(r, body, errTooLarge)
 	}
 	if isFailure(body) {
-		return nil, false, newAPIError(resp, body)
+		return nil, false, newAPIError(r, resp, body)
 	}
 	return body, false, nil
 }

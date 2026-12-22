@@ -271,7 +271,7 @@ func TestMarketDataNeverReturnsUnreadableDataAsEmpty(t *testing.T) {
 		"Depth":      {`{"asks":[]}`},
 		"Trades": {`{"trades":null}`, `{"trades":{}}`, `{"trades":[{"time":1,"price":"1","volume":"1","type":"swap"}]}`,
 			`{"trades":[{"time":1,"price":null,"volume":"1","type":"buy"}]}`, `{"trades":[{"price":"1","volume":"1","type":"buy"}]}`},
-		"Tickers": {`{"stats":null}`, `{"stats":[]}`, `{"stats":{"btcusdt":{}}}`, `{"stats":{"btc-usdt":{"latest":"n/a"}}}`},
+		"Tickers": {`{"stats":null}`, `{"stats":[]}`, `{"stats":{"btcusdt":{}}}`, `{"stats":{"btc-usdt":{"isClosed":false,"latest":"n/a"}}}`, `{"stats":{"btc-usdt":{"latest":"1"}}}`},
 		"Candles": {`{"s":"ok"}`, `{"s":"ok","t":[1],"o":[1],"h":[1],"l":[1],"c":[1],"v":[]}`, `{"s":"ok","t":[1],"o":[null],"h":[1],"l":[1],"c":[1],"v":[1]}`, `{"s":"later"}`},
 		"Markets": {`{"nobitex":{}}`, `{"nobitex":{"minOrders":{"rls":"1"},"amountPrecisions":{"BTCXYZ":"1"},"pricePrecisions":{"BTCXYZ":"1"}}}`,
 			`{"nobitex":{"minOrders":{"rls":"1"},"amountPrecisions":{"BTCIRT":"1"},"pricePrecisions":{}}}`},

@@ -121,12 +121,17 @@ func notANumber(s string) error {
 	return fmt.Errorf("%q is not a number", s)
 }
 
-// Millis and Seconds read Unix times sent as a number or a string. Timestamp
-// reads RFC 3339. For all three, null becomes the zero time.
+// Millis and Seconds read Unix times sent as a number or a string, and null as
+// the zero time.
+//
+// Timestamp reads RFC 3339, and LooseMillis is like Millis. Both are for times that
+// only inform: anything else becomes the zero time, because one odd time must not
+// make a list of orders unreadable.
 type (
-	Millis    struct{ time.Time }
-	Seconds   struct{ time.Time }
-	Timestamp struct{ time.Time }
+	Millis      struct{ time.Time }
+	Seconds     struct{ time.Time }
+	Timestamp   struct{ time.Time }
+	LooseMillis struct{ time.Time }
 )
 
 func (m *Millis) UnmarshalJSON(data []byte) error {
@@ -151,16 +156,24 @@ func readUnix(t *time.Time, data []byte, convert func(int64) time.Time) error {
 }
 
 func (ts *Timestamp) UnmarshalJSON(data []byte) error {
-	if string(data) == "null" {
-		ts.Time = time.Time{}
-		return nil
-	}
-	t, err := time.Parse(time.RFC3339Nano, unquote(string(data)))
-	if err != nil {
-		return fmt.Errorf("%.40s is not an RFC 3339 time", data)
-	}
+	t, _ := time.Parse(time.RFC3339Nano, unquote(string(data))) // zero if it fails
 	ts.Time = t.UTC()
 	return nil
+}
+
+func (m *LooseMillis) UnmarshalJSON(data []byte) error {
+	m.Time = time.Time{}
+	_ = readUnix(&m.Time, data, time.UnixMilli)
+	return nil
+}
+
+// Flag reads a field that has a different meaning when it is missing than when it
+// is false.
+func Flag(name string, value *bool) (bool, error) {
+	if value == nil {
+		return false, fmt.Errorf("%s is missing", name)
+	}
+	return *value, nil
 }
 
 // Levels reads [[price, amount], ...]. It is nil only if the field was missing.
@@ -255,7 +268,7 @@ func (b *Book[L]) Check() error {
 
 // Ticker is the statistics of one market, sent by REST and by the WebSocket.
 type Ticker struct {
-	IsClosed     bool    `json:"isClosed"`
+	IsClosed     *bool   `json:"isClosed"`
 	ClosedReason string  `json:"isClosedReason"`
 	BestSell     Decimal `json:"bestSell"`
 	BestBuy      Decimal `json:"bestBuy"`

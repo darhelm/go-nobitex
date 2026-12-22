@@ -2,6 +2,7 @@ package wire
 
 import (
 	"encoding/json"
+	"errors"
 	"math/big"
 	"slices"
 	"strings"
@@ -115,14 +116,27 @@ func TestTimeFormats(t *testing.T) {
 		t.Errorf("timestamp: got %v, %v", ts.Time, err)
 	}
 
-	m, s, ts := Millis{want}, Seconds{want}, Timestamp{want}
-	for name, target := range map[string]interface{ IsZero() bool }{"millis": &m, "seconds": &s, "timestamp": &ts} {
+	var loose LooseMillis
+	if err := json.Unmarshal([]byte(`1797897709972`), &loose); err != nil || !loose.Equal(want) {
+		t.Errorf("loose: got %v, %v", loose.Time, err)
+	}
+
+	bad := []string{`"abc"`, `1.5`, `""`, `{}`, `true`, `"2018-11-28"`, `99999999999999999999`}
+	for _, in := range append(bad, `null`) {
+		loose, ts := LooseMillis{want}, Timestamp{want}
+		err := errors.Join(json.Unmarshal([]byte(in), &loose), json.Unmarshal([]byte(in), &ts))
+		if err != nil || !loose.IsZero() || !ts.IsZero() {
+			t.Errorf("%s: got %v and %v, %v", in, loose, ts, err)
+		}
+	}
+	m, s := Millis{want}, Seconds{want}
+	for name, target := range map[string]interface{ IsZero() bool }{"millis": &m, "seconds": &s} {
 		if err := target.(json.Unmarshaler).UnmarshalJSON([]byte(`null`)); err != nil || !target.IsZero() {
 			t.Errorf("%s: null gave %v, %v", name, target, err)
 		}
-		for _, bad := range []string{`"abc"`, `1.5`, `""`, `{}`, `true`, `"2018-11-28"`, `99999999999999999999`} {
-			if err := json.Unmarshal([]byte(bad), target); err == nil {
-				t.Errorf("%s: %s: want an error", name, bad)
+		for _, in := range bad {
+			if err := json.Unmarshal([]byte(in), target); err == nil {
+				t.Errorf("%s: %s: want an error", name, in)
 			}
 		}
 	}
