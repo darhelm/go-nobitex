@@ -1,8 +1,11 @@
 package stream
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha1"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -122,6 +126,37 @@ func TestReconnectAfterBrokenConnection(t *testing.T) {
 	s.expect("connect")
 }
 
+func TestDisconnectWithoutACodeIsReported(t *testing.T) {
+	for name, end := range map[string]func(*serverConn){
+		"push with code 0":    func(c *serverConn) { c.send(`{"push":{"disconnect":{"code":0,"reason":"bye"}}}`) },
+		"push without a code": func(c *serverConn) { c.send(`{"push":{"disconnect":{"reason":"bye"}}}`) },
+		"close frame": func(c *serverConn) {
+			_ = c.WriteControl(websocket.CloseMessage, nil, time.Now().Add(time.Second))
+		},
+	} {
+		s := newServer(t)
+		events := make(chan string, 10)
+		c := newTestClient(t, Options{
+			URL:       s.url(),
+			OnConnect: func() { events <- "connect" },
+			OnDisconnect: func(e *DisconnectError) {
+				if e.Final || e.Reason == "" {
+					t.Errorf("%s: got %+v", name, e)
+				}
+				events <- "disconnect"
+			},
+		})
+		connect(t, c)
+		s.expect("connect")
+		end(s.last())
+		for _, want := range []string{"connect", "disconnect", "connect"} {
+			if got := receive(t, events); got != want {
+				t.Errorf("%s: got %q, want %q", name, got, want)
+			}
+		}
+	}
+}
+
 func TestFinalDisconnect(t *testing.T) {
 	s := newServer(t)
 	lost := make(chan *DisconnectError, 10)
@@ -183,6 +218,29 @@ func TestConnectFailures(t *testing.T) {
 		if err := c.Connect(t.Context()); !errors.Is(err, ErrClosed) {
 			t.Errorf("%s: a second Connect gave %v, want ErrClosed", name, err)
 		}
+	}
+}
+
+func TestDialErrorsKeepTheirType(t *testing.T) {
+	own := &net.OpError{Op: "dial", Err: errors.New("no route")}
+	s := newServer(t)
+	failures := make(chan error, 10)
+	var dials atomic.Int32
+	c := newTestClient(t, Options{URL: s.url(), OnError: func(err error) { failures <- err }, DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if dials.Add(1) > 1 {
+			return nil, own
+		}
+		return dialLoopback(ctx, network, addr)
+	}})
+	connect(t, c)
+	_ = s.last().NetConn().Close()
+	if err := receive(t, failures); !errors.Is(err, own) || strings.Count(err.Error(), "no route") != 1 {
+		t.Errorf("err = %v", err)
+	}
+
+	c = newTestClient(t, Options{URL: s.url(), DialContext: func(context.Context, string, string) (net.Conn, error) { return nil, own }})
+	if err := c.Connect(t.Context()); !errors.Is(err, own) || strings.Count(err.Error(), "no route") != 1 {
+		t.Errorf("err = %v", err)
 	}
 }
 
@@ -353,6 +411,70 @@ func TestCloseDuringTheHandshake(t *testing.T) {
 	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 	if _, err := io.Copy(io.Discard, conn); err != nil {
 		t.Errorf("the connection is still open: %v", err)
+	}
+}
+
+func TestCloseEndsASilentHandshakeAtOnce(t *testing.T) {
+	const upgrade = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n"
+	for name, tt := range map[string]struct {
+		scheme    string
+		upgrade   bool
+		reconnect bool
+	}{
+		"WebSocket":          {"ws", false, false},
+		"TLS":                {"wss", false, false},
+		"connect command":    {"ws", true, false},
+		"while reconnecting": {"ws", false, true},
+	} {
+		silent, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = silent.Close() }()
+		target, s := silent.Addr().String(), newServer(t)
+		var dials atomic.Int32
+		c := newTestClient(t, Options{URL: tt.scheme + "://example.com", DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			if dials.Add(1) == 1 && tt.reconnect {
+				return dialLoopback(ctx, network, s.Listener.Addr().String())
+			}
+			return dialLoopback(ctx, network, target)
+		}})
+		if tt.reconnect {
+			connect(t, c)
+			_ = s.last().NetConn().Close()
+		} else {
+			go func() { _ = c.Connect(context.Background()) }()
+		}
+		conn, err := silent.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = conn.Close() }()
+		// Wait until the client waits for an answer.
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		in := bufio.NewReader(conn)
+		if _, err := in.Peek(1); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if tt.upgrade {
+			req, err := http.ReadRequest(in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sum := sha1.Sum([]byte(req.Header.Get("Sec-WebSocket-Key") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+			_, _ = fmt.Fprintf(conn, upgrade, base64.StdEncoding.EncodeToString(sum[:]))
+			if _, err := in.Peek(1); err != nil { // the connect command
+				t.Fatal(err)
+			}
+		}
+		start := time.Now()
+		c.Close()
+		if _, err := io.Copy(io.Discard, in); err != nil && !errors.Is(err, syscall.ECONNRESET) {
+			t.Errorf("%s: the connection is still open: %v", name, err)
+		}
+		if d := time.Since(start); d > 700*time.Millisecond {
+			t.Errorf("%s: closing the connection took %v", name, d)
+		}
 	}
 }
 
@@ -731,6 +853,26 @@ func TestFormattingHidesCredentials(t *testing.T) {
 	}
 	if got := fmt.Sprintf("%+v", c); got != "stream.Client{wss://ws.nobitex.ir/connection/websocket}" {
 		t.Errorf("got %s", got)
+	}
+}
+
+func TestFormattingHidesBadURLs(t *testing.T) {
+	for _, bad := range []string{"wss://s3cret@a", "wss://s3cret:x@a", "u:s3cret@a", "u:s3cret@a:443/x", "s3cret@a", "//u:s3cret@a", "wss:/u:s3cret@a",
+		"wss://u:s3cret%40a", "wss://a/#s3cret", "wss://a?token=s3cret", "wss://a,wss://u:s3cret@b", "://u:s3cret", "wss://u:s3cret", "https://a/s3cret"} {
+		opts := Options{URL: bad}
+		if _, err := New(opts); err == nil || strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("%s: err = %v", bad, err)
+		}
+		data, err := json.Marshal(opts)
+		if err != nil {
+			t.Error(err)
+		}
+		out := bytes.NewBuffer(data)
+		fmt.Fprintf(out, "%v %+v %#v %s %q", opts, opts, opts, &opts, opts)
+		slog.New(slog.NewJSONHandler(out, nil)).Info("m", "v", opts)
+		if strings.Contains(out.String(), "s3cret") {
+			t.Errorf("%s: %s", bad, out)
+		}
 	}
 }
 

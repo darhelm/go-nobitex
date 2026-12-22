@@ -36,6 +36,9 @@ var (
 )
 
 // Options configures a Client. The zero value is ready for public channels.
+//
+// A struct that embeds Options inherits the methods that print, log and marshal
+// them, so its other fields are missing from the output. Use a named field.
 type Options struct {
 	// URL defaults to DefaultURL.
 	URL string
@@ -77,10 +80,17 @@ func (o Options) Format(f fmt.State, verb rune) {
 }
 
 func (o Options) safeURL() string {
-	if strings.ContainsAny(o.URL, "@?#") {
-		return "[hidden]" // New rejects it, but it can hold a password
+	if o.URL != "" && !validURL(o.URL) {
+		return "[hidden]" // it can hold a password
 	}
 	return o.URL
+}
+
+// validURL allows no "@", so that a valid URL never holds a password, and no
+// comma, which the library reads as a list of addresses.
+func validURL(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && (u.Scheme == "wss" || u.Scheme == "ws") && u.Host != "" && !strings.ContainsAny(s, "@?#,")
 }
 
 // MarshalJSON implements json.Marshaler. It writes the URL only.
@@ -93,7 +103,12 @@ func (o Options) LogValue() slog.Value { return slog.StringValue(fmt.Sprintf("%+
 
 // DisconnectError tells why a connection ended.
 type DisconnectError struct {
-	Code   uint32 // the close code of the server if it is 3000 or more
+	// Code is the close code of the server if it is 3000 or more, or its error
+	// code if it refused the connection, such as 103 for "permission denied".
+	// Numbers below 100 come from the library, such as 1 for a lost connection
+	// and 2 for missing pings. They can change, so use Final to decide what to do
+	// and Reason to tell why.
+	Code   uint32
 	Reason string
 	Final  bool // the client has closed itself and will not reconnect
 }
@@ -129,7 +144,8 @@ type Client struct {
 	connected atomic.Bool // was ever connected
 	closed    atomic.Bool
 	dialed    atomic.Bool // the last connection attempt has no outcome yet
-	ready     chan error  // the outcome of the first connection attempt
+	dialErr   atomic.Pointer[error]
+	ready     chan error // the outcome of the first connection attempt
 }
 
 // Format implements fmt.Formatter. It shows the server address only.
@@ -143,10 +159,7 @@ func New(opts Options) (*Client, error) {
 	if opts.URL == "" {
 		opts.URL = DefaultURL
 	}
-	u, err := url.Parse(opts.URL)
-	// The library reads a comma as a list of addresses.
-	if err != nil || u.Scheme != "wss" && u.Scheme != "ws" || u.Host == "" || u.User != nil ||
-		strings.ContainsAny(opts.URL, "?#,") {
+	if !validURL(opts.URL) {
 		return nil, errors.New("nobitex: the stream URL must be a ws or wss URL without user, query and fragment")
 	}
 
@@ -251,6 +264,9 @@ func (c *Client) onDisconnected(err *DisconnectError) {
 	if c.closed.Load() {
 		return
 	}
+	if err.Reason == "" {
+		err.Reason = "the server gave no reason"
+	}
 	if !c.connected.Load() {
 		c.fail(err)
 		return
@@ -274,6 +290,9 @@ func (c *Client) onError(err error) {
 		action = "refreshing the stream token"
 	}
 	err = errors.Unwrap(err) // the library adds a prefix of its own
+	if dialErr := c.dialErr.Swap(nil); dialErr != nil && strings.Contains(err.Error(), (*dialErr).Error()) {
+		err = *dialErr // the library keeps only the text
+	}
 	if !c.connected.Load() {
 		c.fail(err)
 		return
@@ -323,6 +342,7 @@ func (c *Client) dial(ctx context.Context, network, addr string) (net.Conn, erro
 	}
 	conn, err := open(ctx, network, addr)
 	if err != nil {
+		c.dialErr.Store(&err)
 		return nil, err
 	}
 	return &socket{conn, context.AfterFunc(c.ctx, func() { _ = conn.Close() })}, nil

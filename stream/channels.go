@@ -133,6 +133,9 @@ func subscribe[W, T any](c *Client, channel string, handler func(T), convert fun
 			return // by Unsubscribe
 		}
 		_ = c.conn.RemoveSubscription(sub)
+		if e.Reason == "" {
+			e.Reason = "the server ended the subscription without a reason"
+		}
 		report(&ChannelError{Code: e.Code, Final: true, Err: errors.New(e.Reason)})
 	})
 	if sub.Subscribe() != nil {

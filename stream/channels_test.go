@@ -581,6 +581,40 @@ func TestSubscriptionEndedByServer(t *testing.T) {
 	}
 }
 
+func TestEveryEndByTheServerIsReported(t *testing.T) {
+	for push, want := range map[string]ChannelError{
+		`{}`:                          {Code: 0},
+		`{"reason":"moved"}`:          {Code: 0, Err: errors.New("moved")},
+		`{"code":109}`:                {Code: 109},
+		`{"code":1000,"reason":"x"}`:  {Code: 1000, Err: errors.New("x")},
+		`{"code":2499,"reason":"ab"}`: {Code: 2499, Err: errors.New("ab")},
+	} {
+		s := newServer(t)
+		failures := make(chan error, 10)
+		c := newTestClient(t, Options{URL: s.url(), OnError: func(err error) { failures <- err }})
+		sub, err := channelTests[0].subscribe(c, make(chan any, 1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		connect(t, c)
+		s.expect("subscribe " + sub.Channel())
+		s.last().send(fmt.Sprintf(`{"push":{"channel":%q,"unsubscribe":%s}}`, sub.Channel(), push))
+		var got *ChannelError
+		if err := receive(t, failures); !errors.As(err, &got) || !got.Final || got.Code != want.Code || got.Err.Error() == "" ||
+			want.Err != nil && got.Err.Error() != want.Err.Error() {
+			t.Errorf("%s: err = %+v", push, err)
+		}
+		// The channel is free again.
+		if _, err := channelTests[0].subscribe(c, make(chan any, 1)); err != nil {
+			t.Errorf("%s: %v", push, err)
+		}
+		s.expect("subscribe " + sub.Channel())
+		if len(failures) != 0 {
+			t.Errorf("%s: reported again: %v", push, <-failures)
+		}
+	}
+}
+
 func TestLostMessagesAreReported(t *testing.T) {
 	s := newServer(t)
 	subscriptions := 0
