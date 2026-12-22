@@ -130,7 +130,7 @@ func (e exchange) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestBuy(t *testing.T) {
 	const (
 		order = `{"id":5,"type":"buy","execution":"Limit","status":"Active","srcCurrency":"Bitcoin","dstCurrency":"Tether","market":"BTC-USDT",` +
-			`"price":"40000","amount":"0.001","matchedAmount":"0","unmatchedAmount":"0.001","clientOrderId":"my-1"}`
+			`"price":"40000","amount":"0.001","matchedAmount":"0","unmatchedAmount":"0.001","partial":false,"clientOrderId":"my-1"}`
 		lost = "" // the response does not arrive in time
 	)
 	refused := func(code string) string { return fmt.Sprintf(`{"status":"failed","code":%q,"message":"m"}`, code) }

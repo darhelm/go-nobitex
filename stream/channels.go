@@ -415,6 +415,9 @@ func (c *Client) SubscribeMyTrades(ctx context.Context, handler func(MyTrade)) (
 			Price: string(w.Price), Amount: string(w.Amount), Total: string(w.Total), Fee: string(w.Fee), Time: w.Time.Time,
 		}
 		isMaker, flagErr := wire.Flag("isMaker", w.IsMaker)
+		if w.ID <= 0 {
+			err = errors.Join(err, errors.New("the trade has no id"))
+		}
 		return MyTrade{trade, isMaker}, errors.Join(err, flagErr,
 			wire.Require("srcCurrency", w.SrcCurrency, "dstCurrency", w.DstCurrency, "price", trade.Price, "amount", trade.Amount))
 	})

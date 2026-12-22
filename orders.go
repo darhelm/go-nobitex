@@ -327,7 +327,7 @@ type wireOrder struct {
 	TotalPrice      wire.Decimal    `json:"totalPrice"`
 	TotalOrderPrice wire.Decimal    `json:"totalOrderPrice"`
 	Fee             wire.Decimal    `json:"fee"`
-	Partial         bool            `json:"partial"`
+	Partial         *bool           `json:"partial"`
 	PairID          int64           `json:"pairId"`
 	StrategyID      int64           `json:"strategyId"`
 	CreatedAt       wire.Timestamp  `json:"created_at"`
@@ -366,7 +366,6 @@ func (w wireOrder) convert() (Order, error) {
 		TotalPrice:      string(w.TotalPrice),
 		TotalOrderPrice: string(w.TotalOrderPrice),
 		Fee:             string(w.Fee),
-		Partial:         w.Partial,
 		PairID:          w.PairID,
 		StrategyID:      w.StrategyID,
 		CreatedAt:       w.CreatedAt.Time,
@@ -374,10 +373,11 @@ func (w wireOrder) convert() (Order, error) {
 	if w.ID <= 0 {
 		return Order{}, errors.New("the order has no id")
 	}
-	var marketErr, sideErr error
+	var marketErr, sideErr, partialErr error
+	o.Partial, partialErr = wire.Flag("partial", w.Partial)
 	o.Symbol, marketErr = wire.PairSymbol(w.Market)
 	o.Side, sideErr = wire.Side(w.Type)
-	err := errors.Join(marketErr, sideErr, wire.Require("execution", o.Type, "status", o.Status, "amount", o.Amount,
+	err := errors.Join(marketErr, sideErr, partialErr, wire.Require("execution", o.Type, "status", o.Status, "amount", o.Amount,
 		"matchedAmount", o.MatchedAmount, "unmatchedAmount", o.UnmatchedAmount))
 	if o.Type == OrderTypeLimit || o.Type == OrderTypeStopLimit {
 		err = errors.Join(err, wire.Require("price", o.Price))
@@ -394,6 +394,9 @@ func (w wireOrder) convert() (Order, error) {
 		})
 	}
 	for _, t := range w.Trades {
+		if t.ID <= 0 {
+			return Order{}, fmt.Errorf("order %d: a trade has no id", w.ID)
+		}
 		o.Trades = append(o.Trades, OrderTrade{t.ID, t.Timestamp.Time, string(t.Price), string(t.Amount), string(t.Total), string(t.Fee)})
 	}
 	return o, nil
@@ -745,6 +748,9 @@ func (w wireMyTrades) convert() (*TradePage, error) {
 	}
 	trades := make([]MyTrade, len(w.Trades))
 	for i, t := range w.Trades {
+		if t.ID <= 0 {
+			return nil, errors.New("a trade has no id")
+		}
 		symbol, marketErr := wire.PairSymbol(t.Market)
 		side, sideErr := wire.Side(t.Type)
 		err := errors.Join(marketErr, sideErr, wire.Require("price", string(t.Price), "amount", string(t.Amount)))

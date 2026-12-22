@@ -111,7 +111,8 @@ var channelTests = []channelTest{
 			Total: "26940319.57336", Fee: "47150.7989334", Time: time.UnixMilli(1732361487833).UTC(),
 		}, IsMaker: true},
 		[]string{`{}`, `{"id":1,"type":"Sell","srcCurrency":"btc","dstCurrency":"rls","time":1,"price":"1"}`,
-			`{"id":1,"type":"Sell","srcCurrency":"btc","dstCurrency":"rls","time":1,"price":"1","amount":"1"}`}}, // maker or taker?
+			`{"id":1,"type":"Sell","srcCurrency":"btc","dstCurrency":"rls","time":1,"price":"1","amount":"1"}`, // maker or taker?
+			`{"type":"Sell","srcCurrency":"btc","dstCurrency":"rls","time":1,"price":"1","amount":"1","isMaker":true}`}},
 }
 
 func TestChannels(t *testing.T) {

@@ -540,6 +540,17 @@ func TestUnreadableLoginResponseIsNotQuoted(t *testing.T) {
 	}
 }
 
+func TestLoginTokenThatCannotBeSent(t *testing.T) {
+	for _, key := range []string{`abc\ndef-s3cret`, `s3cret\u0000`, `a s3cret`} {
+		srv := replies(t, 200, `{"status":"success","key":"`+key+`","expiresIn":14400}`)
+		c := newTestClient(t, Options{BaseURL: srv.URL, Username: "u", Password: "p"})
+		_, err := c.PlaceOrder(t.Context(), limitBuy)
+		if err == nil || errors.Is(err, ErrOutcomeUnknown) || !strings.Contains(err.Error(), "token") || strings.Contains(err.Error(), "s3cret") || srv.count() != 1 {
+			t.Errorf("%s: err = %v after %d requests", key, err, srv.count())
+		}
+	}
+}
+
 func TestLoginResponseWithoutToken(t *testing.T) {
 	const challenge = `{"status":"ok","mfaToken":"secret-mfa","mfaMethod":2}`
 	srv := replies(t, 200, challenge)

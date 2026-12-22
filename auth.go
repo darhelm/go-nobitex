@@ -325,6 +325,9 @@ func (a *loginAuth) login(ctx context.Context) (token string, lifetime time.Dura
 	if resp.Key == "" {
 		return "", 0, errors.New("the response has no token")
 	}
+	if hasSpace(resp.Key) {
+		return "", 0, fmt.Errorf("the token in the response %w", errSpace)
+	}
 	if resp.ExpiresIn > 0 {
 		lifetime = min(time.Duration(resp.ExpiresIn), rememberLifetime/time.Second) * time.Second
 	}
