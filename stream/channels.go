@@ -34,9 +34,9 @@ type OrderUpdate struct {
 	StopPrice     string // empty unless it is a stop order
 	Amount        string
 	FilledAmount  string
-	AveragePrice  string // of the filled amount, can be empty
-	Fee           string
-	Time          time.Time
+	AveragePrice  string    // of the filled amount, can be empty
+	Fee           string    // for a buy in the source currency, for a sell in the quote currency
+	Time          time.Time // zero if Nobitex sent no readable time
 	LastFillTime  time.Time // zero before the first trade
 
 	// The trade that caused the update, if one did.
@@ -106,21 +106,12 @@ func subscribe[W, T any](c *Client, channel string, handler func(T), convert fun
 			}
 		})
 	})
+	again := false
 	sub.OnSubscribed(func(e centrifuge.SubscribedEvent) {
-		if e.WasRecovering && !e.Recovered {
+		if again && !e.Recovered {
 			report(&ChannelError{Err: ErrMessagesLost})
 		}
-	})
-	sub.OnError(func(e centrifuge.SubscriptionErrorEvent) {
-		var serverErr *centrifuge.Error
-		if errors.As(e.Error, &serverErr) && !serverErr.Temporary && serverErr.Code != 109 {
-			return // OnUnsubscribed follows
-		}
-		channelErr := &ChannelError{Err: e.Error}
-		if serverErr != nil {
-			channelErr.Code = serverErr.Code
-		}
-		report(channelErr)
+		again = true
 	})
 	sub.OnUnsubscribed(func(e centrifuge.UnsubscribedEvent) {
 		if s.ended.Swap(true) || c.closed() {
@@ -129,7 +120,9 @@ func subscribe[W, T any](c *Client, channel string, handler func(T), convert fun
 		_ = c.conn.RemoveSubscription(sub)
 		report(&ChannelError{Code: e.Code, Final: true, Err: errors.New(e.Reason)})
 	})
-	if err := sub.Subscribe(); err != nil {
+	c.subscribing.Lock()
+	defer c.subscribing.Unlock()
+	if c.closed() || sub.Subscribe() != nil {
 		return nil, ErrClosed
 	}
 	return s, nil

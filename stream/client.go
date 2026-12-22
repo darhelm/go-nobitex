@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -28,11 +29,9 @@ const (
 	replyTimeout     = 5 * time.Second
 	writeTimeout     = 5 * time.Second
 
-	// The server announces a ping every 25 seconds and keeps to it within 0.1
-	// seconds. This is how much later a ping may arrive before the connection
-	// counts as dead. The server itself waits only 8 seconds for the answer, and
-	// not 20 as documented, then closes with code 3012.
-	pingGrace = 10 * time.Second
+	// refreshRetry is a bit longer than the time after which the library repeats a
+	// token refresh that the server refused, 10 seconds or 15 after a timeout.
+	refreshRetry = 20 * time.Second
 )
 
 var (
@@ -40,7 +39,7 @@ var (
 	ErrClosed = errors.New("nobitex: stream client is closed")
 
 	// ErrMessagesLost is in a ChannelError after a reconnection, if messages sent
-	// in the meantime could not be recovered.
+	// in the meantime could not be recovered, or if the server cannot tell.
 	ErrMessagesLost = errors.New("messages were lost during a reconnection")
 )
 
@@ -64,10 +63,24 @@ type Options struct {
 	// Close.
 	OnDisconnect func(*DisconnectError)
 
-	// OnError receives failed reconnection attempts, and a *ChannelError for a
-	// rejected subscription, an unreadable message or lost messages.
+	// OnError receives failed reconnection attempts and token refreshes, and a
+	// *ChannelError for a rejected subscription, an unreadable message or lost
+	// messages. If the server refuses a subscription only for the moment, the
+	// client tries again without a report.
 	OnError func(error)
 }
+
+// Format implements fmt.Formatter. It hides all credentials.
+func (o Options) Format(f fmt.State, verb rune) {
+	type plain Options // without this method
+	if strings.ContainsAny(o.URL, "@?#") {
+		o.URL = "[hidden]" // New rejects it, but it can hold a password
+	}
+	_, _ = fmt.Fprintf(f, fmt.FormatString(f, verb), plain(o))
+}
+
+// LogValue implements slog.LogValuer. It hides all credentials.
+func (o Options) LogValue() slog.Value { return slog.StringValue(fmt.Sprintf("%+v", o)) }
 
 // DisconnectError tells why a connection ended.
 type DisconnectError struct {
@@ -107,11 +120,21 @@ type Client struct {
 	connected atomic.Bool // was ever connected
 	ready     chan error  // the outcome of the first connection attempt
 
-	callbacks sync.Mutex // held while a function of the user runs
+	connectErr string // why the first attempt failed, only used by onLog
 
-	mu      sync.Mutex
-	sockets map[*socket]struct{} // open TCP connections
+	callbacks   sync.Mutex // held while a function of the user runs
+	subscribing sync.Mutex // see Close
+
+	mu        sync.Mutex
+	sockets   map[*socket]struct{} // open TCP connections
+	refreshed time.Time            // when the token of a live connection was last replaced
 }
+
+// Format implements fmt.Formatter. It shows the server address only.
+func (c *Client) Format(f fmt.State, _ rune) { _, _ = fmt.Fprintf(f, "stream.Client{%s}", c.opts.URL) }
+
+// LogValue implements slog.LogValuer. It shows the server address only.
+func (c *Client) LogValue() slog.Value { return slog.StringValue(fmt.Sprint(c)) }
 
 // New returns a Client. It does not connect.
 func New(opts Options) (*Client, error) {
@@ -121,23 +144,23 @@ func New(opts Options) (*Client, error) {
 	u, err := url.Parse(opts.URL)
 	// The library reads a comma as a list of addresses.
 	if err != nil || u.Scheme != "wss" && u.Scheme != "ws" || u.Host == "" || u.User != nil ||
-		u.RawQuery != "" || u.Fragment != "" || strings.Contains(opts.URL, ",") {
+		strings.ContainsAny(opts.URL, "?#,") {
 		return nil, errors.New("nobitex: the stream URL must be a ws or wss URL without user, query and fragment")
 	}
 
 	c := &Client{opts: opts, ready: make(chan error, 1), sockets: map[*socket]struct{}{}}
 	c.ctx, c.cancel = context.WithCancel(context.Background())
 	config := centrifuge.Config{
-		Name:               "go-nobitex",
-		Header:             http.Header{"User-Agent": {"TraderBot/go-nobitex-" + nobitex.Version()}},
-		NetDialContext:     c.dial,
-		ReadTimeout:        replyTimeout,
-		WriteTimeout:       writeTimeout,
-		HandshakeTimeout:   handshakeTimeout,
-		MaxServerPingDelay: pingGrace,
+		Name:             "go-nobitex",
+		Header:           http.Header{"User-Agent": {"TraderBot/go-nobitex-" + nobitex.Version()}},
+		NetDialContext:   c.dial,
+		ReadTimeout:      replyTimeout,
+		WriteTimeout:     writeTimeout,
+		HandshakeTimeout: handshakeTimeout,
 
 		// The log is used instead of OnError, because with OnError the library
 		// (v0.12.1) locks up when a token refresh fails with a temporary error.
+		// The OnError of a subscription has the same fault.
 		LogLevel:   centrifuge.LogLevelDebug,
 		LogHandler: c.onLog,
 	}
@@ -204,10 +227,21 @@ func (c *Client) Close() {
 	}
 	disconnected := make(chan struct{})
 	go func() {
+		// The library (v0.12.1) reads its connection without a lock when it
+		// subscribes, so this must not happen at the same time. The same race
+		// remains when a connection drops while the library subscribes or answers a
+		// ping. It does no harm: the write fails, and the client reconnects.
+		c.subscribing.Lock()
 		_ = c.conn.Disconnect() // says goodbye to the server
+		c.subscribing.Unlock()
 		close(disconnected)
 		c.closeSockets()
-		c.conn.Close() // waits for a running handler, which may be our caller
+
+		// conn.Close waits for a running handler while it holds a lock that
+		// Unsubscribe needs, so wait here until the handler ends. No other starts.
+		c.callbacks.Lock()
+		c.callbacks.Unlock()
+		c.conn.Close()
 	}()
 	select {
 	case <-disconnected:
@@ -268,18 +302,41 @@ func (c *Client) onError(err error) {
 func (c *Client) onLog(e centrifuge.LogEntry) {
 	switch e.Message {
 	case "error creating new transport", "error sending connect frame", "connect error":
-		if c.connected.Load() { // otherwise Connect returns it
+		if c.connected.Load() {
 			c.onError(fmt.Errorf("nobitex: reconnecting to the stream: %s", e.Fields["error"]))
+		} else if e.Message == "connect error" { // conn.Connect returns the others
+			c.connectErr = e.Fields["error"]
+		}
+	case "reconnect with delay":
+		// The library tries again after a temporary error, but Connect should not.
+		// After other errors it calls OnDisconnected.
+		if !c.connected.Load() && c.connectErr != "" {
+			c.fail(errors.New(c.connectErr))
 		}
 	}
 }
 
+func (c *Client) setRefreshed(t time.Time) (last time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	last, c.refreshed = c.refreshed, t
+	return last
+}
+
 // token is called by the library before connecting, and before a token expires.
 func (c *Client) token() (string, error) {
+	if c.conn.State() == centrifuge.StateConnected {
+		// The library does not tell when the server refuses a new token for the
+		// moment. It only asks for another one soon. Tokens are valid for 20 minutes.
+		if time.Since(c.setRefreshed(time.Now())) < refreshRetry {
+			c.onError(errors.New("nobitex: the server did not accept the new stream token, trying again"))
+		}
+	}
 	token, err := c.opts.API.WebSocketToken(c.ctx)
 	if err == nil {
 		return token, nil
 	}
+	c.setRefreshed(time.Time{}) // this failure is reported below
 	if !c.connected.Load() {
 		c.fail(err)
 		return "", err
@@ -288,7 +345,9 @@ func (c *Client) token() (string, error) {
 	if c.conn.State() != centrifuge.StateConnected {
 		c.closeSockets() // the library forgets the connection it has just opened
 	}
-	if errors.Is(err, nobitex.ErrUnauthorized) || errors.Is(err, nobitex.ErrNoCredentials) {
+	var apiErr *nobitex.APIError
+	if errors.Is(err, nobitex.ErrUnauthorized) || errors.Is(err, nobitex.ErrNoCredentials) ||
+		errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden {
 		// Do not repeat this: Nobitex blocks addresses that send bad credentials.
 		return "", centrifuge.ErrUnauthorized
 	}

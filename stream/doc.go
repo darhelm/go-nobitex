@@ -21,8 +21,8 @@
 // methods, but not Connect.
 //
 // A lost connection is restored, and its subscriptions continue after the last
-// message that arrived. If the server no longer has all messages in between,
-// OnError gets ErrMessagesLost.
+// message that arrived. If the server no longer has all messages in between, or
+// keeps none for the channel, OnError gets ErrMessagesLost.
 //
 // See https://apidocs.nobitex.ir/websocket/websocket-connection.
 package stream

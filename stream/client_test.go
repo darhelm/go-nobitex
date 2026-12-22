@@ -1,9 +1,11 @@
 package stream
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -30,7 +32,7 @@ func TestTestsCannotReachTheExchange(t *testing.T) {
 }
 
 func TestNewRejectsBadURLs(t *testing.T) {
-	for _, bad := range []string{"https://ws.nobitex.ir", "ws.nobitex.ir", "wss://", "wss://a,wss://b", "wss://a/?token=x", "wss://a/#b", "wss://u:hunter2@a", "wss://a/%zz"} {
+	for _, bad := range []string{"https://ws.nobitex.ir", "ws.nobitex.ir", "wss://", "wss://a,wss://b", "wss://a/?token=x", "wss://a/#b", "wss://u:hunter2@a", "wss://a/%zz", "wss://a?", "wss://a#", "wss://a/?"} {
 		if _, err := New(Options{URL: bad}); err == nil || strings.Contains(err.Error(), "hunter2") {
 			t.Errorf("%s: err = %v", bad, err)
 		}
@@ -177,6 +179,89 @@ func TestConnectFailures(t *testing.T) {
 	}
 }
 
+func TestFirstAttemptIsNotRepeated(t *testing.T) {
+	for reply, want := range map[string]uint32{
+		`"error":{"code":100,"message":"internal server error","temporary":true}`: 0,
+		`"error":{"code":103,"message":"permission denied"}`:                      103,
+	} {
+		s := newServer(t)
+		s.onConnect = func(int, string) string { return reply }
+		c := newTestClient(t, Options{URL: s.url(), OnError: func(err error) { t.Errorf("OnError: %v", err) }})
+		done := make(chan error, 1)
+		go func() { done <- c.Connect(context.Background()) }()
+		err := receive(t, done)
+		var lost *DisconnectError
+		if err == nil || errors.As(err, &lost) != (want != 0) || want != 0 && lost.Code != want || want == 0 && !strings.Contains(err.Error(), "internal server error") {
+			t.Errorf("%s: err = %v", reply, err)
+		}
+		if _, err := c.SubscribeTrades("BTCIRT", func(nobitex.Trade) {}); !errors.Is(err, ErrClosed) {
+			t.Errorf("%s: the client is still open: %v", reply, err)
+		}
+	}
+}
+
+// The client learns about failed attempts from the log of the library, by the
+// exact texts. TestFailedReconnectsAreReported covers the third one, and
+// TestFirstAttemptIsNotRepeated a fourth.
+func TestFailedReconnectsAreFoundInTheLog(t *testing.T) {
+	t.Run("connect error", func(t *testing.T) {
+		s := newServer(t)
+		s.onConnect = func(n int, _ string) string {
+			if n == 2 {
+				return `"error":{"code":100,"message":"internal server error","temporary":true}`
+			}
+			return ""
+		}
+		failures := make(chan error, 10)
+		c := newTestClient(t, Options{URL: s.url(), OnError: func(err error) { failures <- err }})
+		connect(t, c)
+		_ = s.last().Close()
+		if err := receive(t, failures); !strings.Contains(err.Error(), "internal server error") {
+			t.Errorf("err = %v", err)
+		}
+	})
+	t.Run("error sending connect frame", func(t *testing.T) {
+		s := newServer(t)
+		var broken atomic.Bool
+		failures := make(chan error, 10)
+		c := newTestClient(t, Options{
+			URL:     s.url(),
+			OnError: func(err error) { failures <- err },
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				conn, err := dialLoopback(ctx, network, addr)
+				return &testConn{Conn: conn, onClose: func() {}, broken: &broken}, err
+			},
+		})
+		connect(t, c)
+		broken.Store(true)
+		_ = s.last().Close()
+		if err := receive(t, failures); !strings.Contains(err.Error(), "reconnecting to the stream: EOF") {
+			t.Errorf("err = %v", err)
+		}
+	})
+}
+
+func TestCloseDuringTheHandshake(t *testing.T) {
+	silent, err := net.Listen("tcp", "127.0.0.1:0") // accepts and never answers
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = silent.Close() }()
+	c := newTestClient(t, Options{URL: "ws://" + silent.Addr().String()})
+	done := make(chan error, 1)
+	go func() { done <- c.Connect(context.Background()) }()
+	conn, err := silent.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	start := time.Now()
+	c.Close()
+	if err := receive(t, done); !errors.Is(err, ErrClosed) || time.Since(start) > 2*time.Second {
+		t.Errorf("err = %v after %v", err, time.Since(start))
+	}
+}
+
 func TestConnectHonoursTheContext(t *testing.T) {
 	silent, err := net.Listen("tcp", "127.0.0.1:0") // accepts and never answers
 	if err != nil {
@@ -309,13 +394,121 @@ func TestTokenErrors(t *testing.T) {
 		s.expect("connect") // refused, expired token
 		s.expect("connect")
 	})
-	t.Run("rejected credentials are final", func(t *testing.T) {
-		_, failures, lost := setup(t, 401)
-		waitFor(t, failures, nobitex.ErrUnauthorized)
-		if e := receive(t, lost); !e.Final {
-			t.Errorf("got %+v", e)
+	for _, status := range []int{401, 403} {
+		t.Run(fmt.Sprintf("HTTP %d is final", status), func(t *testing.T) {
+			_, failures, lost := setup(t, status)
+			var apiErr *nobitex.APIError
+			for !errors.As(receive(t, failures), &apiErr) {
+			}
+			if e := receive(t, lost); apiErr.StatusCode != status || !e.Final {
+				t.Errorf("got %+v and %+v", apiErr, e)
+			}
+		})
+	}
+}
+
+func TestRefusedRefreshIsReported(t *testing.T) {
+	failures := make(chan error, 10)
+	s := newServer(t)
+	c := newTestClient(t, Options{URL: s.url(), API: newAPI(t, nil), OnError: func(err error) { failures <- err }})
+	connect(t, c)
+	// The library asks for a token when the old one ends, and again 10 seconds
+	// later only if the server refused the new one.
+	for want := range 2 {
+		if _, err := c.token(); err != nil || len(failures) != want {
+			t.Errorf("call %d: err = %v, %d reports", want+1, err, len(failures))
 		}
+	}
+	if err := receive(t, failures); !strings.Contains(err.Error(), "did not accept") {
+		t.Errorf("err = %v", err)
+	}
+	c.setRefreshed(time.Now().Add(-20 * time.Minute))
+	if _, err := c.token(); err != nil || len(failures) != 0 {
+		t.Errorf("a normal refresh: err = %v, %d reports", err, len(failures))
+	}
+}
+
+func TestFailedTokenRequestClosesItsConnection(t *testing.T) {
+	s := newServer(t)
+	s.onConnect = func(n int, token string) string {
+		if n > 1 && token == "token-1" {
+			return `"error":{"code":109,"message":"token expired"}`
+		}
+		return ""
+	}
+	var open atomic.Int32
+	connects := make(chan bool, 10)
+	c := newTestClient(t, Options{
+		URL:       s.url(),
+		OnConnect: func() { connects <- true },
+		API: newAPI(t, func(n int) int {
+			if n == 2 {
+				return 429
+			}
+			return 200
+		}),
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := dialLoopback(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			open.Add(1)
+			return &testConn{Conn: conn, onClose: sync.OnceFunc(func() { open.Add(-1) })}, nil
+		},
 	})
+	connect(t, c)
+	receive(t, connects)
+	_ = s.last().Close()
+	receive(t, connects)
+	if n := open.Load(); n != 1 {
+		t.Errorf("%d open connections, want 1", n)
+	}
+}
+
+// testConn can fail writes and tells when it is closed.
+type testConn struct {
+	net.Conn
+	onClose func()
+	broken  *atomic.Bool // fail writes after the first answer of the server
+	read    atomic.Bool
+}
+
+func (c *testConn) Close() error { c.onClose(); return c.Conn.Close() }
+
+func (c *testConn) Read(p []byte) (int, error) { c.read.Store(true); return c.Conn.Read(p) }
+
+func (c *testConn) Write(p []byte) (int, error) {
+	if c.broken != nil && c.broken.Load() && c.read.Load() {
+		return 0, errors.New("broken pipe")
+	}
+	return c.Conn.Write(p)
+}
+
+func TestFormattingHidesCredentials(t *testing.T) {
+	api, err := nobitex.NewClient(nobitex.Options{Token: "s3cret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{URL: "wss://u:s3cret@example.com", API: api}
+	c := newTestClient(t, Options{API: api})
+	sub, err := c.SubscribeTrades("BTCIRT", func(nobitex.Trade) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []any{opts, &opts, c, sub} {
+		var out bytes.Buffer
+		for _, format := range []string{"%v", "%+v", "%#v", "%s", "%d"} {
+			fmt.Fprintf(&out, format+"\n", v)
+		}
+		slog.New(slog.NewTextHandler(&out, nil)).Info("m", "v", v)
+		slog.New(slog.NewJSONHandler(&out, nil)).Info("m", "v", v)
+		if strings.Contains(out.String(), "s3cret") {
+			t.Errorf("%T: %s", v, out.String())
+		}
+	}
+	if got := fmt.Sprintf("%+v", c); got != "stream.Client{wss://ws.nobitex.ir/connection/websocket}" {
+		t.Errorf("got %s", got)
+	}
 }
 
 func TestHandlersRunInOrderAndOneAtATime(t *testing.T) {
@@ -367,6 +560,83 @@ func TestCloseInsideHandler(t *testing.T) {
 	s.last().send(push(sub.Channel(), bookData, 101))
 	receive(t, closed)
 	s.expect("closed")
+}
+
+func TestUnsubscribeWhileClosing(t *testing.T) {
+	// The library locks up in both cases if it is closed before the callback ends.
+	t.Run("after a final disconnect", func(t *testing.T) {
+		s := newServer(t)
+		var sub *Subscription
+		left := make(chan bool, 1)
+		c := newTestClient(t, Options{URL: s.url(), OnDisconnect: func(*DisconnectError) {
+			time.Sleep(20 * time.Millisecond) // lets Close go on
+			sub.Unsubscribe()
+			left <- true
+		}})
+		sub, err := c.SubscribeOrderBook("BTCUSDT", func(nobitex.OrderBook) {})
+		if err != nil {
+			t.Fatal(err)
+		}
+		connect(t, c)
+		s.expect("subscribe " + sub.Channel())
+		_ = s.last().WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(3501, "bad request"), time.Now().Add(time.Second))
+		receive(t, left)
+	})
+	t.Run("after Close in the same callback", func(t *testing.T) {
+		s := newServer(t)
+		s.onSubscribe = func(channel string) string {
+			if strings.Contains(channel, "BTCIRT") {
+				return `"error":{"code":103,"message":"permission denied"}`
+			}
+			return ""
+		}
+		var c *Client
+		var other *Subscription
+		left := make(chan bool, 1)
+		c = newTestClient(t, Options{URL: s.url(), OnError: func(error) {
+			c.Close()
+			time.Sleep(20 * time.Millisecond)
+			other.Unsubscribe()
+			left <- true
+		}})
+		for _, symbol := range []string{"BTCIRT", "BTCUSDT"} {
+			var err error
+			if other, err = c.SubscribeOrderBook(symbol, func(nobitex.OrderBook) {}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		connect(t, c)
+		receive(t, left)
+	})
+}
+
+func TestSubscribeWhileClosing(t *testing.T) {
+	s := newServer(t)
+	for i := range 20 {
+		started, left := make(chan bool), make(chan error, 1)
+		var c *Client
+		c = newTestClient(t, Options{URL: s.url(), OnConnect: func() {
+			close(started)
+			_, err := c.SubscribeTrades("BTCIRT", func(nobitex.Trade) {})
+			if err == nil {
+				_, err = c.SubscribeTrades("USDTIRT", func(nobitex.Trade) {})
+			}
+			left <- err
+		}})
+		connect(t, c)
+		var wg sync.WaitGroup
+		for j := range 4 {
+			wg.Go(func() { _, _ = c.SubscribeTrades(fmt.Sprintf("C%dIRT", j), func(nobitex.Trade) {}) })
+		}
+		wg.Go(func() { <-started; c.Close() })
+		wg.Wait()
+		if err := receive(t, left); err != nil && !errors.Is(err, ErrClosed) {
+			t.Errorf("round %d: err = %v", i, err)
+		}
+		if _, err := c.SubscribeTrades("ETHIRT", func(nobitex.Trade) {}); !errors.Is(err, ErrClosed) {
+			t.Errorf("round %d: after Close: err = %v", i, err)
+		}
+	}
 }
 
 func TestCloseDuringTraffic(t *testing.T) {

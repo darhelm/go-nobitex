@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -109,7 +110,8 @@ var channelTests = []channelTest{
 			ID: 12942226, OrderID: 520305923, Symbol: "BTCIRT", Side: nobitex.SideSell, Price: "66683959340", Amount: "0.000404",
 			Total: "26940319.57336", Fee: "47150.7989334", Time: time.UnixMilli(1732361487833).UTC(),
 		}, IsMaker: true},
-		[]string{`{}`, `{"id":1,"type":"Sell","srcCurrency":"btc","dstCurrency":"rls","time":1,"price":"1"}`}},
+		[]string{`{}`, `{"id":1,"type":"Sell","srcCurrency":"btc","dstCurrency":"rls","time":1,"price":"1"}`,
+			`{"id":1,"type":"Sell","srcCurrency":"btc","dstCurrency":"rls","time":1,"price":"1","amount":"1"}`}}, // maker or taker?
 }
 
 func TestChannels(t *testing.T) {
@@ -168,6 +170,21 @@ func TestFailedOrderUpdate(t *testing.T) {
 	s.last().send(push("private:orders#1987577c", `{"status":"Failed","code":"OverValueOrder","message":"Order Validation Failed","clientOrderId":"TestClientID"}`, 1))
 	want := OrderUpdate{Status: OrderFailed, Code: "OverValueOrder", Message: "Order Validation Failed", ClientOrderID: "TestClientID"}
 	if got := receive(t, out); got != want {
+		t.Errorf("got %+v", got)
+	}
+}
+
+func TestOddTimeDoesNotHideAnOrderUpdate(t *testing.T) {
+	s := newServer(t)
+	c := newTestClient(t, Options{URL: s.url(), API: newAPI(t, nil), OnError: func(err error) { t.Error(err) }})
+	out := make(chan any, 1)
+	if _, err := c.SubscribeMyOrders(t.Context(), to[OrderUpdate](out)); err != nil {
+		t.Fatal(err)
+	}
+	connect(t, c)
+	s.expect("subscribe private:orders#1987577c")
+	s.last().send(push("private:orders#1987577c", `{"status":"Done","orderId":5,"side":"Buy","srcCurrency":"btc","dstCurrency":"rls","orderType":"Limit","amount":"1","eventTime":"soon"}`, 1))
+	if got := receive(t, out).(OrderUpdate); got.OrderID != 5 || !got.Time.IsZero() {
 		t.Errorf("got %+v", got)
 	}
 }
@@ -326,6 +343,81 @@ func TestRejectedSubscription(t *testing.T) {
 	if _, err := c.SubscribeOrderBook("BTCIRT", to[nobitex.OrderBook](out)); err != nil {
 		t.Error(err)
 	}
+}
+
+func TestExpiringSubscription(t *testing.T) {
+	// centrifuge-go v0.12.1 locks up here if the OnError of a subscription is used
+	// and calls Unsubscribe.
+	s := newServer(t)
+	s.onSubscribe = func(string) string {
+		return `"subscribe":{"recoverable":true,"epoch":"e","offset":1,"positioned":true,"expires":true}`
+	}
+	var sub *Subscription
+	c := newTestClient(t, Options{URL: s.url(), OnError: func(error) { sub.Unsubscribe() }})
+	out := make(chan any, 100)
+	sub, err := channelTests[0].subscribe(c, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	connect(t, c)
+	s.expect("subscribe " + sub.Channel())
+	for i := range 50 {
+		s.last().send(push(sub.Channel(), bookData, 2+i))
+		receive(t, out)
+	}
+	done := make(chan bool)
+	go func() { sub.Unsubscribe(); c.Close(); close(done) }()
+	receive(t, done)
+}
+
+func TestGapWithoutRecoveryIsReported(t *testing.T) {
+	s := newServer(t)
+	s.onSubscribe = func(string) string { return `"subscribe":{}` }
+	lost := make(chan error, 10)
+	c := newTestClient(t, Options{URL: s.url(), OnError: func(err error) {
+		if errors.Is(err, ErrMessagesLost) {
+			lost <- err
+		}
+	}})
+	sub, err := channelTests[0].subscribe(c, make(chan any, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	connect(t, c)
+	s.expect("subscribe " + sub.Channel())
+	s.last().send("{}")
+	s.expect("pong") // everything before it is handled
+	if len(lost) != 0 {
+		t.Error("the first subscription was reported as a gap")
+	}
+	_ = s.last().Close()
+	receive(t, lost)
+}
+
+func TestRecoveredMessagesAreNoGap(t *testing.T) {
+	s := newServer(t)
+	var again atomic.Bool
+	s.onSubscribe = func(channel string) string {
+		if !again.Swap(true) {
+			return ""
+		}
+		return `"subscribe":{"recoverable":true,"epoch":"bjInjyMm","offset":101,"positioned":true,"recovered":true,"was_recovering":true,` +
+			`"publications":[{"data":` + bookData + `,"offset":101}]}`
+	}
+	out := make(chan any, 10)
+	c := newTestClient(t, Options{URL: s.url(), OnError: func(err error) {
+		if errors.Is(err, ErrMessagesLost) {
+			t.Error(err)
+		}
+	}})
+	sub, err := channelTests[0].subscribe(c, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	connect(t, c)
+	s.expect("subscribe " + sub.Channel())
+	_ = s.last().Close()
+	receive(t, out) // sent while the connection was down
 }
 
 func TestSubscriptionEndedByServer(t *testing.T) {
