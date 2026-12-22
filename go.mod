@@ -1,6 +1,6 @@
 module github.com/darhelm/go-nobitex
 
-go 1.21
+go 1.25.0
 
 require (
 	github.com/golang-jwt/jwt/v4 v4.5.2
