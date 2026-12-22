@@ -73,7 +73,9 @@ func newAuthenticator(c *Client, opts Options) (authenticator, error) {
 
 // keyAuth signs requests with an API key.
 //
-// https://apidocs.nobitex.ir/api_key/api-key-guide
+// See the [Nobitex docs].
+//
+// [Nobitex docs]: https://apidocs.nobitex.ir/api_key/api-key-guide
 type keyAuth struct {
 	publicKey  string
 	privateKey ed25519.PrivateKey
@@ -132,7 +134,9 @@ func setToken(req *http.Request, token string) { req.Header.Set("Authorization",
 
 // loginAuth logs in when a token is needed.
 //
-// https://apidocs.nobitex.ir/auth/ورود-نسخه-قدیم
+// See the [Nobitex docs].
+//
+// [Nobitex docs]: https://apidocs.nobitex.ir/auth/%D9%88%D8%B1%D9%88%D8%AF-%D9%86%D8%B3%D8%AE%D9%87-%D9%82%D8%AF%DB%8C%D9%85
 type loginAuth struct {
 	client             *Client
 	username, password string

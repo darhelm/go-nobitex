@@ -1,0 +1,550 @@
+{
+ "status": "ok",
+ "features": {
+  "fcmEnabled": true,
+  "chat": "livechat",
+  "walletsToNet": false,
+  "autoKYC": true,
+  "enabledFeatures": [
+   "PriceAlert",
+   "StopLoss"
+  ],
+  "betaFeatures": [],
+  "smsNotRequiredForRialWithdraw": true
+ },
+ "coins": [
+  {
+   "coin": "dai",
+   "name": "Dai",
+   "displayPrecision": "0.01",
+   "ucid": 4943,
+   "scale": "1",
+   "networkList": {
+    "ARB": {
+     "addressRegex": "^0x[0-9A-Fa-f]{40}$",
+     "coin": "dai",
+     "depositEnable": true,
+     "minConfirm": 20,
+     "name": "Arbitrum one",
+     "network": "ARB",
+     "withdrawEnable": true,
+     "withdrawIntegerMultiple": "0.00000001",
+     "withdrawFee": "1",
+     "withdrawMax": "2000",
+     "withdrawMin": "2",
+     "isDefault": false,
+     "memoRegex": "",
+     "confirmationDepositMin": "0.01",
+     "detectionDepositMin": "0.01",
+     "depositMin": "0.01",
+     "depositInfo": {
+      "standard": {
+       "depositMin": "0.01"
+      }
+     },
+     "withdrawCreationEnabled": true,
+     "beta": false,
+     "contractAddress": "0xda10009cbd5d07dd0cecc66161fc93d7c9000da1",
+     "decimals": 18
+    }
+   },
+   "defaultNetwork": "ETH"
+  },
+  {
+   "coin": "1k_shib",
+   "name": "1000SHIB",
+   "displayPrecision": "0.1",
+   "ucid": 5994,
+   "scale": "1000",
+   "networkList": {
+    "ETH": {
+     "addressRegex": "^(0x)[0-9A-Fa-f]{40}$",
+     "coin": "1k_shib",
+     "depositEnable": true,
+     "minConfirm": 12,
+     "name": "ERC20",
+     "network": "ETH",
+     "withdrawEnable": true,
+     "withdrawIntegerMultiple": "0.00000001",
+     "withdrawFee": "300.0000000000000000000000000",
+     "withdrawMax": "800000",
+     "withdrawMin": "500",
+     "isDefault": true,
+     "memoRegex": "",
+     "confirmationDepositMin": "1.7",
+     "detectionDepositMin": "1.7",
+     "depositMin": "1.7",
+     "depositInfo": {
+      "standard": {
+       "depositMin": "1.7"
+      }
+     },
+     "withdrawCreationEnabled": true,
+     "beta": false,
+     "contractAddress": "0x95ad61b0a150d79219dcf64e1e6cc01f0b64c4ce",
+     "decimals": 21
+    }
+   },
+   "defaultNetwork": "ETH"
+  },
+  {
+   "coin": "btc",
+   "name": "Bitcoin",
+   "displayPrecision": "0.000001",
+   "ucid": 1,
+   "scale": "1",
+   "networkList": {
+    "BSC": {
+     "addressRegex": "^(0x)[0-9A-Fa-f]{40}$",
+     "coin": "btc",
+     "depositEnable": false,
+     "minConfirm": 15,
+     "name": "BEP20 (BSC)",
+     "network": "BSC",
+     "withdrawEnable": true,
+     "withdrawIntegerMultiple": "0.00000001",
+     "withdrawFee": "0.000012",
+     "withdrawMax": "1",
+     "withdrawMin": "0.00005",
+     "isDefault": false,
+     "memoRegex": "",
+     "confirmationDepositMin": "0.0000002",
+     "detectionDepositMin": "0.0000002",
+     "depositMin": "0.0000002",
+     "depositInfo": {
+      "standard": {
+       "depositMin": "0.0000002"
+      }
+     },
+     "withdrawCreationEnabled": true,
+     "beta": false,
+     "contractAddress": "0x7130d2a12b9bcbfae4f2634d864a1ee1ce3ead9c",
+     "decimals": 18
+    }
+   },
+   "defaultNetwork": "BTC"
+  },
+  {
+   "coin": "rls",
+   "name": "Rial",
+   "displayPrecision": "10",
+   "ucid": 3544,
+   "scale": "1",
+   "networkList": {
+    "FIATMONEY": {
+     "addressRegex": "",
+     "coin": "rls",
+     "depositEnable": true,
+     "minConfirm": 0,
+     "name": "FIAT",
+     "network": "FIAT_MONEY",
+     "withdrawEnable": true,
+     "withdrawIntegerMultiple": "0.00000001",
+     "withdrawFee": "4_000_0.00000000",
+     "withdrawMax": "500_000_000_0.00000000",
+     "withdrawMin": "15_000_0.00000000",
+     "isDefault": true,
+     "memoRegex": "",
+     "confirmationDepositMin": "0",
+     "detectionDepositMin": "0",
+     "depositMin": "0",
+     "depositInfo": {
+      "standard": {
+       "depositMin": "0"
+      }
+     },
+     "withdrawCreationEnabled": true,
+     "beta": false
+    }
+   },
+   "stdName": "﷼",
+   "defaultNetwork": "FIAT_MONEY"
+  }
+ ],
+ "nobitex": {
+  "allCurrencies": [
+   "rls",
+   "btc",
+   "eth"
+  ],
+  "activeCurrencies": [
+   "rls",
+   "btc",
+   "eth"
+  ],
+  "currencyDisclaimers": {
+   "nxfix": {
+    "trade_with_no_deposit_and_withdraw_disclaimer_key": "tradeWithNoDepositAndWithdrawDisclaimer_506"
+   }
+  },
+  "xchangeCurrencies": [
+   "alpha",
+   "knc",
+   "ilv"
+  ],
+  "topCurrencies": [
+   "btc",
+   "eth",
+   "usdt"
+  ],
+  "testingCurrencies": [
+   "nxfix",
+   "nxtech",
+   "marscoin"
+  ],
+  "xchangeTestingCurrencies": [
+   "pixel",
+   "kernel",
+   "rlc"
+  ],
+  "indexFunds": {
+   "nxtech": 4,
+   "nxfix": 6,
+   "nxmetal": 8,
+   "nxtotal": 7,
+   "nxbalance": 2,
+   "nxequal": 5,
+   "nxstore": 3,
+   "nxt70": 1
+  },
+  "withdrawLimits": {
+   "normal": {
+    "dailyCoin": "0",
+    "dailyRial": "0",
+    "dailySummation": "0",
+    "monthlySummation": "0"
+   },
+   "level0": {
+    "dailyCoin": "0",
+    "dailyRial": "0",
+    "dailySummation": "0",
+    "monthlySummation": "0"
+   },
+   "level1p": {
+    "dailyCoin": "1000000000",
+    "dailyRial": "50000000",
+    "dailySummation": "1000000000",
+    "monthlySummation": "15000000000"
+   },
+   "level1": {
+    "dailyCoin": "0",
+    "dailyRial": "500000000",
+    "dailySummation": "500000000",
+    "monthlySummation": "15000000000"
+   },
+   "trader": {
+    "dailyCoin": "0",
+    "dailyRial": "3000000000",
+    "dailySummation": "3000000000",
+    "monthlySummation": "90000000000"
+   },
+   "level2": {
+    "dailyCoin": "2000000000",
+    "dailyRial": "3000000000",
+    "dailySummation": "5000000000",
+    "monthlySummation": "150000000000"
+   },
+   "verified": {
+    "dailyCoin": "10000000000",
+    "dailyRial": "10000000000",
+    "dailySummation": "20000000000",
+    "monthlySummation": "600000000000"
+   },
+   "trusted": {
+    "dailyCoin": "6000000000000",
+    "dailyRial": "1000000000000",
+    "dailySummation": "6000000000000",
+    "monthlySummation": "90000000000000"
+   },
+   "0": {
+    "dailyCoin": "0",
+    "dailyRial": "0",
+    "dailySummation": "0",
+    "monthlySummation": "0"
+   },
+   "40": {
+    "dailyCoin": "0",
+    "dailyRial": "0",
+    "dailySummation": "0",
+    "monthlySummation": "0"
+   },
+   "42": {
+    "dailyCoin": "1000000000",
+    "dailyRial": "50000000",
+    "dailySummation": "1000000000",
+    "monthlySummation": "15000000000"
+   },
+   "44": {
+    "dailyCoin": "0",
+    "dailyRial": "500000000",
+    "dailySummation": "500000000",
+    "monthlySummation": "15000000000"
+   },
+   "45": {
+    "dailyCoin": "0",
+    "dailyRial": "3000000000",
+    "dailySummation": "3000000000",
+    "monthlySummation": "90000000000"
+   },
+   "46": {
+    "dailyCoin": "2000000000",
+    "dailyRial": "3000000000",
+    "dailySummation": "5000000000",
+    "monthlySummation": "150000000000"
+   },
+   "90": {
+    "dailyCoin": "10000000000",
+    "dailyRial": "10000000000",
+    "dailySummation": "20000000000",
+    "monthlySummation": "600000000000"
+   },
+   "92": {
+    "dailyCoin": "6000000000000",
+    "dailyRial": "1000000000000",
+    "dailySummation": "6000000000000",
+    "monthlySummation": "90000000000000"
+   }
+  },
+  "withdrawLimitsWithIdentifiedMobile": {
+   "normal": {
+    "dailyCoin": "0",
+    "dailyRial": "0",
+    "dailySummation": "0",
+    "monthlySummation": "0"
+   },
+   "level0": {
+    "dailyCoin": "0",
+    "dailyRial": "0",
+    "dailySummation": "0",
+    "monthlySummation": "0"
+   },
+   "level1p": {
+    "dailyCoin": "1000000000",
+    "dailyRial": "50000000",
+    "dailySummation": "1000000000",
+    "monthlySummation": "15000000000"
+   },
+   "level1": {
+    "dailyCoin": "20000000",
+    "dailyRial": "1000000000",
+    "dailySummation": "1020000000",
+    "monthlySummation": "30600000000"
+   },
+   "trader": {
+    "dailyCoin": "0",
+    "dailyRial": "3000000000",
+    "dailySummation": "3000000000",
+    "monthlySummation": "90000000000"
+   },
+   "level2": {
+    "dailyCoin": "6000000000",
+    "dailyRial": "6000000000",
+    "dailySummation": "12000000000",
+    "monthlySummation": "360000000000"
+   },
+   "verified": {
+    "dailyCoin": "20000000000",
+    "dailyRial": "20000000000",
+    "dailySummation": "40000000000",
+    "monthlySummation": "1200000000000"
+   },
+   "trusted": {
+    "dailyCoin": "6000000000000",
+    "dailyRial": "1000000000000",
+    "dailySummation": "6000000000000",
+    "monthlySummation": "90000000000000"
+   },
+   "0": {
+    "dailyCoin": "0",
+    "dailyRial": "0",
+    "dailySummation": "0",
+    "monthlySummation": "0"
+   },
+   "40": {
+    "dailyCoin": "0",
+    "dailyRial": "0",
+    "dailySummation": "0",
+    "monthlySummation": "0"
+   },
+   "42": {
+    "dailyCoin": "1000000000",
+    "dailyRial": "50000000",
+    "dailySummation": "1000000000",
+    "monthlySummation": "15000000000"
+   },
+   "44": {
+    "dailyCoin": "20000000",
+    "dailyRial": "1000000000",
+    "dailySummation": "1020000000",
+    "monthlySummation": "30600000000"
+   },
+   "45": {
+    "dailyCoin": "0",
+    "dailyRial": "3000000000",
+    "dailySummation": "3000000000",
+    "monthlySummation": "90000000000"
+   },
+   "46": {
+    "dailyCoin": "6000000000",
+    "dailyRial": "6000000000",
+    "dailySummation": "12000000000",
+    "monthlySummation": "360000000000"
+   },
+   "90": {
+    "dailyCoin": "20000000000",
+    "dailyRial": "20000000000",
+    "dailySummation": "40000000000",
+    "monthlySummation": "1200000000000"
+   },
+   "92": {
+    "dailyCoin": "6000000000000",
+    "dailyRial": "1000000000000",
+    "dailySummation": "6000000000000",
+    "monthlySummation": "90000000000000"
+   }
+  },
+  "depositLimitsWithIdentifiedMobile": {
+   "level0": "0",
+   "level1": "250000000",
+   "trader": "250000000",
+   "level2": "250000000",
+   "verified": "250000000",
+   "40": "0",
+   "44": "250000000",
+   "45": "250000000",
+   "46": "250000000",
+   "90": "250000000"
+  },
+  "depositLimits": {
+   "level0": "0",
+   "level1": "250000000",
+   "trader": "250000000",
+   "level2": "250000000",
+   "verified": "250000000",
+   "40": "0",
+   "44": "250000000",
+   "45": "250000000",
+   "46": "250000000",
+   "90": "250000000"
+  },
+  "minOrders": {
+   "rls": "500000",
+   "usdt": "0.5",
+   "2": "500000",
+   "13": "0.5"
+  },
+  "maxOrders": {
+   "rls": "50000000000",
+   "usdt": "200000"
+  },
+  "amountPrecisions": {
+   "BTCIRT": "0.000001",
+   "BTCUSDT": "0.000001",
+   "1K_SHIBIRT": "1",
+   "USDTIRT": "0.01"
+  },
+  "pricePrecisions": {
+   "BTCIRT": "10",
+   "BTCUSDT": "0.01",
+   "1K_SHIBIRT": "1",
+   "USDTIRT": "10"
+  },
+  "giftCard": {
+   "physicalFee": "1000000"
+  },
+  "JibitPIP": {
+   "feeRate": "0.0001"
+  },
+  "vandarDepositId": {
+   "feeRate": "0.0002",
+   "maxFee": "200000"
+  },
+  "tradingFees": {
+   "levelVolumes": [
+    "0",
+    "1000000000",
+    "3000000000",
+    "10000000000",
+    "50000000000",
+    "200000000000",
+    "800000000000"
+   ],
+   "takerFees": [
+    "0.25",
+    "0.2",
+    "0.19",
+    "0.175",
+    "0.155",
+    "0.145",
+    "0.135"
+   ],
+   "makerFees": [
+    "0.25",
+    "0.17",
+    "0.15",
+    "0.125",
+    "0.1",
+    "0.09",
+    "0.08"
+   ],
+   "takerFeesTether": [
+    "0.13",
+    "0.12",
+    "0.11",
+    "0.1",
+    "0.1",
+    "0.095",
+    "0.09"
+   ],
+   "makerFeesTether": [
+    "0.1",
+    "0.095",
+    "0.09",
+    "0.08",
+    "0.07",
+    "0.065",
+    "0.06"
+   ]
+  },
+  "shetabFee": {
+   "min": 1200,
+   "max": 40000,
+   "rate": "0.0002"
+  },
+  "directDebitFee": {
+   "rate": "0.003",
+   "min": 20000,
+   "max": 100000
+  },
+  "coBankFee": {
+   "rate": "0.0002",
+   "min": "40000",
+   "max": "1000000"
+  },
+  "coBankWithdrawFee": {
+   "rate": "0.0002",
+   "min": "40000",
+   "max": "200000",
+   "chunk_size": "1000000000"
+  },
+  "coBankLimits": {
+   "minDeposit": 50000,
+   "maxDeposit": 50000000000
+  },
+  "directDebitMinDeposit": "30000",
+  "userLevelNames": {
+   "40": "سطح ۰",
+   "44": "سطح ۱",
+   "45": "تریدر",
+   "46": "سطح ۲",
+   "90": "سطح ۳"
+  },
+  "rialDepositGatewayLimit": "250000000",
+  "rialWithdrawConfigs": {
+   "maxRialWithdrawal": "50000000000",
+   "minRialWithdrawal": "150000",
+   "maxShabaWithdrawal": "2000000000"
+  },
+  "internalTransfer": true
+ }
+}

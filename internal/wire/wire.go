@@ -2,6 +2,7 @@
 package wire
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"strconv"
@@ -36,6 +37,20 @@ func (d *OptionalDecimal) UnmarshalJSON(data []byte) error {
 		return nil
 	}
 	return (*Decimal)(d).UnmarshalJSON(data)
+}
+
+// GroupedDecimal is a Decimal that can have single underscores between digits,
+// as in "4_000_0.00000000". They are removed.
+type GroupedDecimal string
+
+func (d *GroupedDecimal) UnmarshalJSON(data []byte) error {
+	isDigit := func(i int) bool { return i >= 0 && i < len(data) && data[i] >= '0' && data[i] <= '9' }
+	for i, b := range data {
+		if b == '_' && !(isDigit(i-1) && isDigit(i+1)) {
+			return notANumber(string(data))
+		}
+	}
+	return (*Decimal)(d).UnmarshalJSON(bytes.ReplaceAll(data, []byte("_"), nil))
 }
 
 func unquote(s string) string {
@@ -219,5 +234,75 @@ func (l *Levels[L]) UnmarshalJSON(data []byte) error {
 		out = append(out, L{price, amount})
 	}
 	*l = out
+	return nil
+}
+
+// Book is an order book, sent by REST and by the WebSocket.
+type Book[L ~struct{ Price, Amount string }] struct {
+	Bids           Levels[L]       `json:"bids"`
+	Asks           Levels[L]       `json:"asks"`
+	LastTradePrice OptionalDecimal `json:"lastTradePrice"`
+	LastUpdate     Millis          `json:"lastUpdate"`
+}
+
+// Check reports a missing side, which must not look like an empty one.
+func (b *Book[L]) Check() error {
+	if b.Bids == nil || b.Asks == nil {
+		return errors.New("the order book has no bids or asks field")
+	}
+	return nil
+}
+
+// Ticker is the statistics of one market, sent by REST and by the WebSocket.
+type Ticker struct {
+	IsClosed     bool    `json:"isClosed"`
+	ClosedReason string  `json:"isClosedReason"`
+	BestSell     Decimal `json:"bestSell"`
+	BestBuy      Decimal `json:"bestBuy"`
+	VolumeSrc    Decimal `json:"volumeSrc"`
+	VolumeDst    Decimal `json:"volumeDst"`
+	Latest       Decimal `json:"latest"`
+	Mark         Decimal `json:"mark"`
+	DayLow       Decimal `json:"dayLow"`
+	DayHigh      Decimal `json:"dayHigh"`
+	DayOpen      Decimal `json:"dayOpen"`
+	DayClose     Decimal `json:"dayClose"`
+	DayChange    Decimal `json:"dayChange"`
+}
+
+// Symbol joins two currency codes to a market symbol: btc and rls to BTCIRT.
+func Symbol(src, dst string) string {
+	if dst = strings.ToUpper(dst); dst == "RLS" {
+		dst = "IRT"
+	}
+	return strings.ToUpper(src) + dst
+}
+
+// PairSymbol converts a pair such as "btc-rls" or "BTC-RLS" to a symbol.
+func PairSymbol(pair string) (string, error) {
+	i := strings.LastIndexByte(pair, '-')
+	if i <= 0 || i == len(pair)-1 {
+		return "", fmt.Errorf("%.40q is not a market", pair)
+	}
+	return Symbol(pair[:i], pair[i+1:]), nil
+}
+
+// Side converts "Buy" or "buy" to "buy", and the same for sell.
+func Side(s string) (string, error) {
+	switch s = strings.ToLower(s); s {
+	case "buy", "sell":
+		return s, nil
+	}
+	return "", fmt.Errorf("%.40q is not a side", s)
+}
+
+// Require returns an error for the first empty value. Its arguments are pairs of
+// a field name and a value.
+func Require(pairs ...string) error {
+	for i := 0; i < len(pairs); i += 2 {
+		if pairs[i+1] == "" {
+			return fmt.Errorf("%s is missing", pairs[i])
+		}
+	}
 	return nil
 }

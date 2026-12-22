@@ -178,8 +178,10 @@ func fetch[W, T any](ctx context.Context, c *Client, op string, r request, conve
 		if err = json.Unmarshal(body, &wire); err == nil {
 			result, err = convert(wire)
 		}
-		var apiErr *APIError
-		if err != nil && !errors.As(err, &apiErr) {
+		if apiErr, ok := err.(*APIError); ok { // a failure that only convert can see
+			apiErr.StatusCode = http.StatusOK
+			apiErr.Body = bytes.Clone(body[:min(len(body), maxErrorBody)])
+		} else if err != nil {
 			err = newDecodeError(r, body, err)
 		}
 	}

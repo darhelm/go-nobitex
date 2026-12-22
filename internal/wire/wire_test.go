@@ -55,6 +55,21 @@ func TestOptionalDecimalAllowsEmpty(t *testing.T) {
 	}
 }
 
+func TestGroupedDecimal(t *testing.T) {
+	for in, want := range map[string]string{`"4_000_0.00000000"`: "40000.00000000", `"12.5"`: "12.5", `7`: "7", `null`: ""} {
+		var d GroupedDecimal
+		if err := json.Unmarshal([]byte(in), &d); err != nil || string(d) != want {
+			t.Errorf("%s: got %q, %v, want %q", in, d, err, want)
+		}
+	}
+	for _, in := range []string{`"_1"`, `"1_"`, `"1__0"`, `"1_.5"`, `"_"`, `"1,000"`, `""`} {
+		var d GroupedDecimal
+		if err := json.Unmarshal([]byte(in), &d); err == nil {
+			t.Errorf("%s: got %q, want an error", in, d)
+		}
+	}
+}
+
 func FuzzDecimal(f *testing.F) {
 	for _, seed := range []string{`1`, `"0E-10"`, `-1.5e3`, `"abc"`, `null`, `1e-8`, `"1."`, `""`} {
 		f.Add(seed)

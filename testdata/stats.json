@@ -1,0 +1,68 @@
+{
+ "status": "ok",
+ "stats": {
+  "btc-usdt": {
+   "isClosed": false,
+   "bestSell": "44978.99",
+   "bestBuy": "44955.48",
+   "volumeSrc": "57.3189852986",
+   "volumeDst": "2599071.2108627306",
+   "latest": "44950.79",
+   "mark": "44988.67",
+   "dayLow": "44600",
+   "dayHigh": "46288",
+   "dayOpen": "46271.57",
+   "dayClose": "44950.79",
+   "dayChange": "-2.85"
+  },
+  "btc-rls": {
+   "isClosed": false,
+   "bestSell": "132399999970",
+   "bestBuy": "132200016730",
+   "volumeSrc": "20.1569200155",
+   "volumeDst": "2665693913641.041096821",
+   "latest": "132200015320",
+   "mark": "130992610670",
+   "dayLow": "130000000000",
+   "dayHigh": "135000000000",
+   "dayOpen": "134819446690",
+   "dayClose": "132200015320",
+   "dayChange": "-1.94"
+  },
+  "1k_shib-rls": {
+   "isClosed": false,
+   "bestSell": "9227",
+   "bestBuy": "9208",
+   "volumeSrc": "15904331.1600859686",
+   "volumeDst": "145473828883.1682788186",
+   "latest": "9230",
+   "mark": "9111",
+   "dayLow": "8984",
+   "dayHigh": "9350",
+   "dayOpen": "9289",
+   "dayClose": "9230",
+   "dayChange": "-0.64"
+  },
+  "pmn-rls": {
+   "isClosed": true,
+   "isClosedReason": "NoData"
+  },
+  "nxmetal-usdt": {
+   "isClosed": true,
+   "bestSell": "0",
+   "bestBuy": "0",
+   "volumeSrc": "0",
+   "volumeDst": "0",
+   "latest": "0",
+   "mark": null,
+   "dayLow": "0",
+   "dayHigh": "0",
+   "dayOpen": "0",
+   "dayClose": "0",
+   "dayChange": "0"
+  }
+ },
+ "global": {
+  "binance": {}
+ }
+}
